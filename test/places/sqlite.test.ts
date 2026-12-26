@@ -869,6 +869,33 @@ describe("the SQLite backend", () => {
     assert.equal(readdirSync(good.folder).filter((name) => name.endsWith(".db")).length, 1);
   });
 
+  it("downloads once, not at each launch, when a damaged copy's replacement cannot be named", async () => {
+    const { server, release, folder, launch } = await damagedCopy();
+    const first = await launch();
+    assert.throws(() => first.all());
+    await vi.waitFor(() => assert.ok(readdirSync(folder).includes("damaged.txt")));
+    server.requests.length = 0;
+    for (let i = 0; i < 3; i++) {
+      const host = nodeSqliteHost(folder, server.fetch, { failPointer: true });
+      const places = await openPlaces({ fetch: server.fetch, manifestUrl: MANIFEST_URL, sqlite: host });
+      if (i === 0) await vi.waitFor(() => assert.equal(places.lastUpdate?.stored, false));
+      await new Promise((done) => setTimeout(done, 20));
+    }
+    assert.deepEqual(server.requests, [MANIFEST_URL, release.databaseUrl]);
+  });
+
+  it("downloads again what was damaged on this device when there is no sound copy", async () => {
+    const release = makeSqliteRelease({ layout, n: 1 });
+    const server = fakeServer();
+    publish(server, release);
+    const folder = temporaryFolder();
+    const host = nodeSqliteHost(folder, server.fetch);
+    host.quickCheck = async () => "*** in database main ***";
+    const open = (sqlite: typeof host) => openPlaces({ fetch: server.fetch, manifestUrl: MANIFEST_URL, sqlite, update: false });
+    await assert.rejects(open(host), /damaged/);
+    assert.equal((await open(nodeSqliteHost(folder, server.fetch))).size, 8);
+  });
+
   it("does not take one record that is not JSON for a damaged copy", async () => {
     const { server, folder } = await openFirst(layout);
     const file = join(folder, JSON.parse(readFileSync(join(folder, "database.json"), "utf8")).file);

@@ -647,7 +647,8 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       }
       try {
         if (!(await step("parse", () => isWhole(file)))) {
-          await databaseFailed.write(`parse ${failedKey}`);
+          // It may have been damaged on this disk, so with no sound copy to read meanwhile the next check tries again.
+          if (current && !current.damaged) await databaseFailed.write(`parse ${failedKey}`);
           throw new Stop("parse", "the downloaded database is damaged");
         }
       } catch (error) {
@@ -710,7 +711,6 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       if (fetched && !signal?.aborted) {
         // One that is open but not stored would be downloaded again by the next launch.
         await markChecked(host, ranOutOfRoom || unstored);
-        if (current?.damaged) await damaged.write(current.file + TRIED);
       }
     }
   }
@@ -724,6 +724,8 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       return { status: "failed", dataVersion: dataVersion(), reason: "network", message: message(error) };
     }
     onManifest();
+    // Before the try, as the next launch may open this copy again even when its replacement worked but could not be named.
+    if (current?.damaged) await damaged.write(current.file + TRIED);
     let m: DatabaseManifest;
     try {
       m = databaseManifest(decodeText(manifestBytes));
@@ -811,7 +813,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
         const held = await databaseFailed.read();
         const extra = applyError === undefined ? "" : ` (after the changesets did not apply: ${applyError})`;
         if (held === `parse ${databaseKey}`) {
-          return { status: "failed", dataVersion: dataVersion(), reason: "parse", message: `an earlier update found this manifest's database does not hold ${m.manifest.data_version} (or has no release row), so it is not downloaded again until the manifest changes${extra}` };
+          return { status: "failed", dataVersion: dataVersion(), reason: "parse", message: `an earlier update found this manifest's database is damaged or does not hold ${m.manifest.data_version} (or has no release row), so it is not downloaded again until the manifest changes${extra}` };
         }
         if (held === `format ${databaseKey}`) {
           return { status: "format_unsupported", dataVersion: dataVersion(), message: `an earlier update found this manifest's database is of a format or layout this package does not read, so it is not downloaded again until the manifest changes${extra}` };

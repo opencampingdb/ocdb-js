@@ -57,7 +57,8 @@ export interface OpenOptions {
    * Whether `openPlaces` checks for a newer release when it already has a
    * copy. Defaults to true: it opens the copy at once and checks afterwards,
    * at most once an hour (`CHECK_INTERVAL_MS`), or a day after a check that
-   * found the disk full, without making the caller wait. A newer release is swapped in when the check finishes, and
+   * found the disk full or could not store its release, without making the
+   * caller wait. A newer release is swapped in when the check finishes, and
    * `onUpdate` hears of it. With false, it makes no request unless it has no
    * copy at all, and the app calls `update()` when it chooses.
    */
