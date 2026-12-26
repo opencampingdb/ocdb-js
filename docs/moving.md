@@ -31,10 +31,10 @@ The two packages stay on npm and keep working, so nothing breaks if you move lat
    npm install @opencampingdb/ocdb-js
    ```
 
-2. Change the imports, in your code and anywhere else that names the packages, such as `jest.mock(...)` calls or bundler settings. In a git repository, this changes every tracked source file, wherever it is. It does no harm to run it twice.
+2. Change the imports, in your code and anywhere else that names the packages, such as `jest.mock(...)` calls or bundler settings. In a git repository, run this from the top folder: it changes every tracked source file. It does no harm to run it twice (perl then says it was given no files).
 
    ```sh
-   git grep -lzE '@opencampingdb/(places|feedback)' -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' \
+   git grep -lzE '@opencampingdb/(places|feedback)' -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.mts' '*.cts' \
      | xargs -0 perl -pi -e 's#\@opencampingdb/(places|feedback)\b#\@opencampingdb/ocdb-js/$1#g'
    ```
 

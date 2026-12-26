@@ -57,18 +57,18 @@ for (const entry of new Set([...Object.keys(ENTRIES), ...Object.keys(exports)]))
     }
   };
   walk(new URL(target.default, root));
-  const files = seen.size;
+  const files = [...seen];
   walk(new URL(target.types, root));
   if (problems.length > 0) continue;
   if (entry.includes("expo")) {
-    // Node has no Expo to load it with, so check that it parses and names its export.
+    // Node has no Expo to load it with, so check that its files parse and that it names its export.
     const file = new URL(target.default, root);
-    execFileSync(process.execPath, ["--check", fileURLToPath(file)], { stdio: "inherit" });
+    for (const href of files) execFileSync(process.execPath, ["--check", fileURLToPath(href)], { stdio: "inherit" });
     if (!new RegExp(`export (async )?(function|const) ${expected.gives}\\b`).test(readFileSync(file, "utf8"))) problems.push(`${entry} does not export ${expected.gives}`);
   } else if (typeof (await import(new URL(target.default, root).href))[expected.gives] !== "function") {
     problems.push(`${entry} does not export ${expected.gives}`);
   }
-  console.log(`${entry} loads ${files} files`);
+  console.log(`${entry} loads ${files.length} files`);
 }
 
 if (problems.length === 0) {

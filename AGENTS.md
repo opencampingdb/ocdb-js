@@ -2,7 +2,7 @@
 
 Open Camping DB is neutral. Nothing specific to any app, company or person that uses it goes in this repository: not in code, tests, examples, docs, configuration, commit messages, issues or pull requests. Examples use `example-app` and `com.example.app`. The Neutral workflow fails when a file or commit message matches the organisation's list of terms.
 
-This repository holds `@opencampingdb/ocdb-js`, the JavaScript SDK for a Connecting app (an app that reads Open Camping DB releases): `src/places` reads releases, and `src/feedback` sends feedback about places. Keep it generic: a capability one app needs belongs here only when any Connecting app could use it. It replaced `@opencampingdb/places` (places-js) and `@opencampingdb/feedback` (`packages/sdk` in feedback-engine): change the code here, not there.
+This repository holds `@opencampingdb/ocdb-js`, the JavaScript SDK for a Connecting app (an app that reads Open Camping DB releases): `src/places` reads releases, and `src/feedback` sends feedback about places. Keep it generic: a capability one app needs belongs here only when any Connecting app could use it. It replaced `@opencampingdb/places` (places-js) and `@opencampingdb/feedback` (`packages/sdk` in feedback-engine). Change the code here, with one exception, under [Feedback](#feedback).
 
 ## Running the checks
 
@@ -40,7 +40,7 @@ npm 10 cannot make `package-lock.json` here (it stops with `Cannot read properti
 
 ### Feedback
 
-- The feedback intake, the apply run and the photo server in [feedback-engine](https://github.com/opencampingdb/feedback-engine) check submissions with this code (`validateSubmission` and the types). A change to what a submission may hold is released there before an app sends it.
+- The feedback intake, the apply run and the photo server in [feedback-engine](https://github.com/opencampingdb/feedback-engine) check submissions with a copy of this code, `packages/sdk/src` there, until they use this package. So a change to what a submission may hold (`validateSubmission` and the types) goes in both, and is live there before an app sends it.
 - Apps on every earlier version stay in use. Never change what a stored queue holds in a way an update cannot read, nor its keys.
 
 ## Versions and publishing
