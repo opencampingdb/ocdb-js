@@ -596,6 +596,25 @@ describe("createReleaseUpdater: an apply that throws", () => {
     expect(state.chains).toEqual([3]);
   });
 
+  it("takes the whole database once more when it and a changeset were both damaged on their way", async () => {
+    const served = await release(3, chain(0, 3));
+    for (const mended of [true, false]) {
+      let bad = true;
+      const { fetch, requests } = fakeFetch(served, (url) => (bad && url !== MANIFEST_URL ? "corrupt" : undefined));
+      const { storage } = memoryStorage();
+      const { adapter } = fakeDatabase({ dataVersion: v(0), layout: 1 });
+      const update = () => updaterFor(adapter, fetch, { storage }).update();
+      expect(await update()).toMatchObject({ status: "failed", reason: "checksum", dataVersion: v(0) });
+      if (mended) bad = false;
+      expect(await update()).toMatchObject(mended ? { status: "replaced", dataVersion: v(3) } : { status: "failed", cause: { name: "ChecksumMismatch" } });
+      if (mended) continue;
+      // Damaged where it is published, it is not downloaded a third time.
+      const before = requests.length;
+      expect(await update()).toMatchObject({ status: "failed", reason: "checksum", cause: { name: "WholeDatabaseHeld" } });
+      expect(requests.slice(before)).toEqual([MANIFEST_URL]);
+    }
+  });
+
   it("holds the whole database when a read and a replace fail by turns", async () => {
     const served = await release(3, chain(0, 3));
     const { fetch, requests } = fakeFetch(served);

@@ -57,7 +57,9 @@ const startsWith = (bytes: Uint8Array, at: number, text: string) => {
  */
 function metadataKind(bytes: Uint8Array, marker: number, payload: number, end: number): JpegMetadata | undefined {
   if (marker === 0xfe) return "comment";
-  if ((marker >= 0xc0 && marker <= 0xcf) || (marker >= 0xda && marker <= 0xdf)) return undefined;
+  // The number of lines and the restart interval have one length. Decoders read no JPG, DHP or EXP segment.
+  if (marker === 0xdc || marker === 0xdd) return end - payload === 2 ? undefined : "other";
+  if ((marker >= 0xc0 && marker <= 0xcf && marker !== 0xc8) || marker === 0xda || marker === 0xdb) return undefined;
   const holds = (text: string) => payload + text.length <= end && startsWith(bytes, payload, text);
   if (marker === 0xe1) return holds("Exif\0") ? "exif" : "xmp";
   if (marker === 0xed) return "iptc";

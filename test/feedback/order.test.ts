@@ -9,6 +9,7 @@ import {
   type FetchLike,
   type NewPlaceStatus,
   type PhotoClient,
+  type PhotoClientOptions,
   type PhotoFetchLike,
   type PhotoSettled,
   type StorageAdapter,
@@ -95,7 +96,7 @@ function setup() {
 
   const settled: PhotoSettled[] = [];
   const place = { status: { status: "waiting" } as NewPlaceStatus };
-  const photos = () =>
+  const photos = (extra: Partial<PhotoClientOptions> = {}) =>
     createPhotoClient({
       ...options,
       fetchPhoto,
@@ -103,6 +104,7 @@ function setup() {
       resolveNewPlace: async () => place.status,
       loadPhoto: async () => ({ full: jpeg, thumb: jpeg }),
       onPhotoSettled: (one) => void settled.push(one),
+      ...extra,
     });
   return { values, clock, faults, service, feedback, photos, settled, place };
 }
@@ -147,6 +149,43 @@ describe("the order things are sent in", () => {
     clock.now += DAY;
     await client.flush();
     expect(service.arrived).toEqual(["photo_erasure"]);
+  });
+
+  it("sends what was written after a request to erase in a later flush than the request", async () => {
+    const { clock, service, feedback } = setup();
+    const client = feedback();
+    service.mode = "offline";
+    await client.eraseReviews({ contributor: SOMEONE, consent: true });
+    clock.now += HOUR;
+    await client.review(review(4));
+    // A correction to the same place waits with it, and others do not.
+    await client.report(showers(true));
+    await client.report(showers(false, ELSEWHERE));
+    service.mode = "takes";
+    service.fails = "review_erasure";
+    clock.now += DAY;
+    await client.flush();
+    expect(service.arrived).toEqual(["report false"]);
+    service.fails = undefined;
+    clock.now += DAY;
+    await client.flush();
+    expect(service.arrived).toEqual(["report false", "review_erasure"]);
+    await client.flush();
+    expect(service.arrived).toEqual(["report false", "review_erasure", "review 4", "report true"]);
+  });
+
+  it("passes over a stored item that is not one", async () => {
+    const { values, clock, service, feedback } = setup();
+    service.mode = "offline";
+    await feedback().report(showers(true));
+    clock.now += DAY;
+    const queue = JSON.parse(values.get("ocdb.feedback.queue")!) as unknown[];
+    values.set("ocdb.feedback.queue", JSON.stringify([null, {}, { body: null }, ...queue]));
+    service.mode = "takes";
+    const client = feedback();
+    expect(await client.pending()).toBe(1);
+    await client.flush();
+    expect(service.arrived).toEqual(["report true"]);
   });
 
   it("sends a correction after what it corrects", async () => {
@@ -335,6 +374,76 @@ describe("photos of a new place", () => {
     expect(outcomes(settled)).toEqual(["erased", "sent"]);
   });
 
+  it("sends no photo before a request to erase that is still queued", async () => {
+    const { clock, service, photos, settled, place } = setup();
+    const client = photos();
+    const now = () => client.photo({ place: PLACE, contributor: SOMEONE, consent: true, full: jpeg, thumb: jpeg });
+    service.fails = "photo_erasure";
+    expect(await client.erasePhotos({ contributor: SOMEONE, consent: true })).toEqual({ status: "queued" });
+    clock.now += HOUR;
+    expect(await now()).toEqual({ status: "offline" });
+    await waitingPhoto(client, "one");
+    place.status = { status: "sent", place: PLACE };
+    await client.flush();
+    expect(settled).toEqual([]);
+    expect(service.arrived).toEqual([]);
+    service.fails = undefined;
+    expect(await now()).toEqual({ status: "sent", id: PHOTO });
+    await client.flush();
+    expect(service.arrived).toEqual(["photo_erasure", "photo", "photo"]);
+    expect(outcomes(settled)).toEqual(["sent"]);
+  });
+
+  it.each([{ status: "waiting" }, { status: "sent", place: PLACE }] as const)(
+    "does not send one whose place was being looked up when the request to erase came ($status)",
+    async (status) => {
+      const { service, photos, place } = setup();
+      let look = () => {};
+      const looking = new Promise<void>((done) => (look = done));
+      const client = photos({
+        resolveNewPlace: async () => {
+          await looking;
+          return status;
+        },
+      });
+      const sending = waitingPhoto(client, "one");
+      await client.erasePhotos({ contributor: SOMEONE, consent: true });
+      look();
+      expect(await sending).toEqual({ status: "rejected", httpStatus: 0, error: "erased" });
+      place.status = { status: "sent", place: PLACE };
+      await client.flush();
+      expect(service.arrived).toEqual(["photo_erasure"]);
+      expect((await client.queuedRefs()).waitingPhotoKeys).toEqual([]);
+    },
+  );
+
+  it("tells of the erased photos when the request cannot be saved", async () => {
+    const { faults, photos, settled } = setup();
+    const client = photos();
+    await waitingPhoto(client, "one");
+    faults.write = "ocdb.photos.queue";
+    await expect(client.erasePhotos({ contributor: SOMEONE, consent: true })).rejects.toThrow("the disk is full");
+    expect(outcomes(settled)).toEqual(["erased"]);
+  });
+
+  it.each(["attest", "fetch"])("gives up on an upload that never ends, and then sends the request to erase (%s)", async (which) => {
+    vi.useFakeTimers();
+    try {
+      const { service, photos } = setup();
+      const never = () => new Promise<never>(() => {});
+      const attest: PhotoClientOptions["attest"] = async ({ body }) => (body.includes("photo_erasure") ? { keyId: "key", assertion: "one" } : never());
+      const client = photos(which === "attest" ? { attest } : { fetchPhoto: never });
+      const sending = client.photo({ place: PLACE, contributor: SOMEONE, consent: true, full: jpeg, thumb: jpeg });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await client.erasePhotos({ contributor: SOMEONE, consent: true })).toEqual({ status: "queued" });
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      await sending;
+      expect(service.arrived.at(-1)).toBe("photo_erasure");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("needs a contributor the service takes", async () => {
     const { values, photos } = setup();
     await expect(waitingPhoto(photos(), "one", "me@example.com")).rejects.toThrow("contributor must be 16 to 128 characters");
@@ -343,6 +452,17 @@ describe("photos of a new place", () => {
 });
 
 describe("metadata in odd places", () => {
+  it("removes the segments no decoder reads, and those of the wrong length", () => {
+    const exif = [...new TextEncoder().encode("Exif\0\0GPS")];
+    for (const marker of [0xc8, 0xde, 0xdf, 0xdc, 0xdd]) {
+      const file = Uint8Array.from([0xff, 0xd8, 0xff, marker, 0, exif.length + 2, ...exif, ...jpeg.slice(2)]);
+      expect(jpegMetadata(file)).toEqual(["other"]);
+      expect([...stripJpegMetadata(file)]).toEqual([...jpeg]);
+    }
+    const restarts = Uint8Array.from([0xff, 0xd8, 0xff, 0xdd, 0, 4, 0, 8, ...jpeg.slice(2)]);
+    expect([...stripJpegMetadata(restarts)]).toEqual([...restarts]);
+  });
+
   const picture = [0xff, 0xda, 0, 2, 1, 2, 3, 0xff, 0xd9];
   const text = (value: string) => [...new TextEncoder().encode(value)];
 
