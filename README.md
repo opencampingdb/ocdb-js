@@ -61,7 +61,7 @@ Every screen that shows Open Camping DB data must show this line, where people c
 © OpenStreetMap contributors, Open Camping DB. Addresses: G-NAF and suburb boundaries © Geoscape Australia
 ```
 
-`places.attribution` gives the line of the release that is open, and both halves export the current one as `ATTRIBUTION`. See [Attribution](docs/places.md#attribution).
+`places.attribution` gives the line of the release that is open, and both halves export the current one as `ATTRIBUTION`. See [Attribution](docs/places.md#attribution), which also says when a phone app may show a shorter line.
 
 ## Example
 

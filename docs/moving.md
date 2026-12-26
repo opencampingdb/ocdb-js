@@ -18,7 +18,7 @@ The last versions of the two packages also correct `ATTRIBUTION`. It is now the 
 © OpenStreetMap contributors, Open Camping DB. Addresses: G-NAF and suburb boundaries © Geoscape Australia
 ```
 
-Check that it fits where your app shows it. If your app has the shorter line written out, replace it.
+Check that it fits where your app shows it. If your app has the shorter line written out, replace it, unless it is a phone app's [short line](places.md#attribution) that opens a credits screen.
 
 The two packages stay on npm and keep working, so nothing breaks if you move later. New work goes into `@opencampingdb/ocdb-js`.
 

@@ -3,7 +3,11 @@ import { ATTRIBUTION, ATTRIBUTION_LINKS } from "@opencampingdb/ocdb-js/places";
 
 const LABELS = ["OpenStreetMap copyright", "Open Camping DB"];
 
-/** The attribution line every screen with Open Camping DB data must show, with its links. */
+/**
+ * The attribution line every screen with Open Camping DB data must show, with its links. In a phone app, a map or a
+ * list may show a shorter line where space is tight, if tapping it opens a credits screen:
+ * https://github.com/opencampingdb/data/blob/main/docs/connecting/attribution.md#a-short-line-in-phone-apps
+ */
 export function Attribution({ text = ATTRIBUTION }: { text?: string }) {
   return (
     <View style={styles.box}>

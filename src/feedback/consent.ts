@@ -1,4 +1,7 @@
-/** Attribution any app that shows Open Camping DB data must display. */
+/**
+ * Attribution any app that shows Open Camping DB data must display. A phone app may show a shorter line where space is
+ * tight: https://github.com/opencampingdb/data/blob/main/docs/connecting/attribution.md#a-short-line-in-phone-apps
+ */
 export const ATTRIBUTION = "© OpenStreetMap contributors, Open Camping DB. Addresses: G-NAF and suburb boundaries © Geoscape Australia";
 
 /** Short heading for the consent prompt. */

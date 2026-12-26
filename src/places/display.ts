@@ -1,6 +1,10 @@
 import { KINDS, type Place } from "./generated.js";
 
-/** The line every screen that shows Open Camping DB data must show. `places.attribution` gives the open release's own. */
+/**
+ * The line every screen that shows Open Camping DB data must show. `places.attribution` gives the open release's own.
+ * A phone app may show a shorter line where space is tight:
+ * https://github.com/opencampingdb/data/blob/main/docs/connecting/attribution.md#a-short-line-in-phone-apps
+ */
 export const ATTRIBUTION = "© OpenStreetMap contributors, Open Camping DB. Addresses: G-NAF and suburb boundaries © Geoscape Australia";
 
 /** Where the attribution should link. */
