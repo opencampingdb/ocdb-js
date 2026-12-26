@@ -10,7 +10,7 @@
 | `@opencampingdb/places/expo-sqlite` | `@opencampingdb/ocdb-js/places/expo-sqlite` |
 | `@opencampingdb/feedback` | `@opencampingdb/ocdb-js/feedback` |
 
-Only the names of the imports change. 0.1.0 holds the code of `@opencampingdb/places` 0.4.2 and `@opencampingdb/feedback` 0.48.2, the last version of each, with the same calls, options and answers.
+Only the names of the imports change. 0.1.0 holds the code of `@opencampingdb/places` 0.4.2 and `@opencampingdb/feedback` 0.48.2, the last version of each, with the same calls, options and answers. Later versions add to that.
 
 The last versions of the two packages also correct `ATTRIBUTION`. It is now the full line the data's licences ask for:
 

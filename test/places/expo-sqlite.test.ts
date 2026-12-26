@@ -104,10 +104,38 @@ describe("the Expo SQLite host", () => {
       const plain = new Uint8Array(randomBytes(size));
       const packed = new Uint8Array(gzipSync(plain));
       await host.write("in.gz", packed);
-      await host.gunzip("in.gz", "out.db");
+      await host.gunzip("in.gz", "out.db", size);
       assert.deepEqual(files.get("file:///document/opencampingdb-sqlite/out.db"), plain);
       assert.ok(reads() >= Math.ceil(packed.length / (256 * 1024)), "read in pieces");
       assert.deepEqual(await host.check("in.gz"), { bytes: packed.length, sha256: createHash("sha256").update(packed).digest("hex") });
+    }
+  });
+
+  it("stops a gunzip once it unpacks to more than the limit", async () => {
+    const { fs } = fakeFiles();
+    const host = createExpoSqliteHost(fs, noSqlite, null, { gunzip: TestGunzip });
+    await host.write("in.gz", new Uint8Array(gzipSync(new Uint8Array(1001))));
+    await assert.rejects(host.gunzip("in.gz", "out.db", 1000), /more than 1000 bytes/);
+  });
+
+  it("checks the whole file after applying changesets", async () => {
+    for (const answer of ["ok", "*** in database main ***"]) {
+      const { fs } = fakeFiles();
+      const applied: Uint8Array[] = [];
+      let closed = 0;
+      const db = {
+        getAllSync: () => [],
+        getAllAsync: async (sql: string) => (sql === "PRAGMA quick_check(1)" ? [{ quick_check: answer }] : []),
+        closeAsync: async () => void closed++,
+        createSessionAsync: async () => ({ applyChangesetAsync: async (bytes: Uint8Array) => void applied.push(bytes), closeAsync: async () => {} }),
+        withExclusiveTransactionAsync: (task: (txn: unknown) => Promise<void>) => task(db),
+      };
+      const host = createExpoSqliteHost(fs, { openDatabaseAsync: async () => db } as unknown as ExpoSqliteModule, null, { gunzip: TestGunzip });
+      const run = host.applyChangesets("ocdb-a.db", [new Uint8Array([1])]);
+      if (answer === "ok") await run;
+      else await assert.rejects(run, /damaged/);
+      assert.equal(applied.length, 1);
+      assert.equal(closed, 1);
     }
   });
 
