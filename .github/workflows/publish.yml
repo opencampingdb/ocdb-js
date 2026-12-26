@@ -43,6 +43,11 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          # A beta would also need its own npm tag, so apps do not get it as the latest.
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the tag must be v<major>.<minor>.<patch>"
+            exit 1
+          fi
           version="$(node -p "require('./package.json').version")"
           if [ "$TAG" != "v$version" ]; then
             echo "::error::tag $TAG does not match package.json version $version"

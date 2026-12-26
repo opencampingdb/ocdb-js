@@ -12,6 +12,14 @@
 
 Only the names of the imports change. 0.1.0 holds the code of `@opencampingdb/places` 0.4.2 and `@opencampingdb/feedback` 0.48.2, the last version of each, with the same calls, options and answers.
 
+The last versions of the two packages also correct `ATTRIBUTION`. It is now the full line the data's licences ask for:
+
+```
+© OpenStreetMap contributors, Open Camping DB. Addresses: G-NAF and suburb boundaries © Geoscape Australia
+```
+
+Check that it fits where your app shows it. If your app has the shorter line written out, replace it.
+
 The two packages stay on npm and keep working, so nothing breaks if you move later. New work goes into `@opencampingdb/ocdb-js`.
 
 ## Move an app
@@ -23,13 +31,12 @@ The two packages stay on npm and keep working, so nothing breaks if you move lat
    npm install @opencampingdb/ocdb-js
    ```
 
-2. Change the imports, in your code and anywhere else that names the packages, such as `jest.mock(...)` calls or bundler settings. From the folder that holds your source (here `src`), with GNU sed:
+2. Change the imports, in your code and anywhere else that names the packages, such as `jest.mock(...)` calls or bundler settings. In a git repository, this changes every tracked source file, wherever it is. It does no harm to run it twice.
 
    ```sh
-   grep -rlE '@opencampingdb/(places|feedback)' src | xargs sed -i -E 's#@opencampingdb/(places|feedback)#@opencampingdb/ocdb-js/\1#g'
+   git grep -lzE '@opencampingdb/(places|feedback)' -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' \
+     | xargs -0 perl -pi -e 's#\@opencampingdb/(places|feedback)\b#\@opencampingdb/ocdb-js/$1#g'
    ```
-
-   On a Mac, write `sed -i ''` in place of `sed -i`.
 
 3. Typecheck and run your tests, then open the app over an install of the version your users have now, and check that it still shows places and sends what was queued.
 
@@ -46,7 +53,7 @@ Move an app in one go. Two feedback clients over the same storage, one from each
 ## What the new package needs
 
 - **A tool that reads `exports` in `package.json`.** Metro does by default from React Native 0.79 (Expo SDK 53). Before that, set `unstable_enablePackageExports` to `true` in Metro's `resolver` settings. In TypeScript, set `moduleResolution` to `bundler`, `node16` or `nodenext`: `node` (also called `node10`) does not read them. `@opencampingdb/feedback` worked without this, so an older app may meet it for the first time.
-- **Node 22.13 or later**, for apps on Node. `@opencampingdb/places` also took Node 20, which is no longer maintained.
+- **Node 22 or later**, for apps that run on Node. `@opencampingdb/places` was also tested on Node 20, which is no longer maintained. A phone app or a website does not run Node, so nothing changes for it.
 - **Expo SDK 58** for `places/expo` and `places/expo-sqlite`, as before. The package no longer makes npm check this, so that an app on an earlier Expo SDK can install it to send feedback.
 
 ## If you copied the source
@@ -59,7 +66,5 @@ Moving also brings everything since the version you have:
 
 - From `@opencampingdb/places` 0.3.0: searching by name (`search`), places along a route (`along`), and fixes that keep the last good copy when storing an update fails.
 - From `@opencampingdb/feedback`: read [What changed by version](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#what-changed-by-version) from the version you have to 0.48.2.
-
-- `ATTRIBUTION` is now the full line the data's licences ask for, with the credit for G-NAF and Geoscape's suburb boundaries. If your app has the shorter line written out, replace it.
 
 The types of `places` also know two things already in the data: the `entrances` of a place, and the fact source `gnaf`.

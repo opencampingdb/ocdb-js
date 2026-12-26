@@ -32,9 +32,6 @@
     "dist",
     "NOTICE"
   ],
-  "engines": {
-    "node": ">=22.13"
-  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/opencampingdb/ocdb-js.git"

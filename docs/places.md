@@ -20,7 +20,7 @@ The NDJSON backend also works in React Native, but there it unpacks and parses t
 npm install @opencampingdb/ocdb-js
 ```
 
-Node 22.13 or later, a current browser, or React Native (see [Which backend to use](#which-backend-to-use)).
+Node 22 or later, a current browser, or React Native (see [Which backend to use](#which-backend-to-use)).
 
 ## Quickstart
 

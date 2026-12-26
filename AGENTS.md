@@ -11,7 +11,7 @@ npm ci
 npm run typecheck   # everything, then the shared code again without Node's types
 npm test            # vitest, or: npx vitest run test/places
 npm run build       # writes dist
-node scripts/check-dist.mjs
+node scripts/check-dist.mjs   # what each entry point loads, and a TypeScript app's view of the types
 ```
 
 The example app in `examples/expo` installs the built package (run `npm run build` first), then `npm ci`, `node scripts/bundle-release.mjs` (downloads the latest database to ship, about 22 MB), `npx tsc --noEmit` and `npx expo export --platform android --platform ios` in that folder. CI runs the same; the app itself is checked by hand on a simulator or emulator.
@@ -25,6 +25,7 @@ npm 10 cannot make `package-lock.json` here (it stops with `Cannot read properti
 - No runtime dependencies. `src/places/index.ts`, `src/feedback/index.ts` and everything they import must run in Node, browsers and React Native: no Node built-ins, no Expo. Node code goes in `src/places/node.ts`, and Expo code in `src/places/expo.ts` and `src/places/expo-sqlite.ts`, each its own entry point.
 - `src/places` and `src/feedback` do not import each other, so an app loads only the half it uses. They export some of the same names (`FetchLike`, `ATTRIBUTION`, `FactSource`), so there is no entry point at the root. `scripts/check-dist.mjs` checks both rules.
 - The Expo peer dependencies are optional and take any version, as npm refuses to install over a mismatch even for an app that only sends feedback. The docs name the Expo SDK that `places/expo` and `places/expo-sqlite` need.
+- `package.json` has no `engines`: Yarn 1 refuses to install over a mismatch, even in a phone app where only the build machine runs Node.
 - The Swift and Kotlin packages (ocdb-swift, ocdb-kotlin) answer as this one does. A change to what a call answers goes in all three.
 
 ### Places
