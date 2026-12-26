@@ -55,6 +55,8 @@ Every screen that shows Open Camping DB data, including a map, a list or a place
 
 `places.attribution` gives the open release's line (the `ATTRIBUTION` constant is the one current when this package was made), and `ATTRIBUTION_LINKS` the two pages it should link to. The data is under the ODbL 1.0. See [Attribution](https://github.com/opencampingdb/data/blob/main/docs/connecting/attribution.md) for where to show it and [Licences](https://github.com/opencampingdb/data/blob/main/docs/connecting/licence.md) for what the licence asks of an app.
 
+Where space is tight, such as a map corner or a bar fixed below a list, a phone app may show `© OpenStreetMap contributors, Open Camping DB` instead, if tapping it opens a credits screen in the app with the full line and what [A short line in phone apps](https://github.com/opencampingdb/data/blob/main/docs/connecting/attribution.md#a-short-line-in-phone-apps) lists. A place page, a website and anything that can't be tapped show the full line.
+
 ## API
 
 ### `openPlaces(options?): Promise<Places>`

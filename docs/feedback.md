@@ -23,7 +23,7 @@ await feedback.flush();
 
 ## What it does
 
-- Nothing is sent unless `consent: true` is passed. Show `CONSENT_TEXT` first, and `ATTRIBUTION` wherever the data appears.
+- Nothing is sent unless `consent: true` is passed. Show `CONSENT_TEXT` first, and `ATTRIBUTION` wherever the data appears (or, in a phone app where space is tight, [the short line](places.md#attribution)).
 - Every call checks its input first and throws `FeedbackValidationError` (or `ConsentRequiredError`) before anything is queued.
 - Submissions are saved in the storage you pass, sent, and retried with backoff. A call answers `sent`, `queued` or `rejected`. Only the intake's own JSON refusal drops an item: offline, a timeout, 408, 429, 5xx and a refused proof keep it.
 - Make one client for each storage prefix (`ocdb.feedback` by default) and keep it for the life of the app. The keys under the prefix are private to the SDK and may change in any release.
