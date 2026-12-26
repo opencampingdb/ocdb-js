@@ -296,13 +296,13 @@ describe("createReleaseUpdater: a layout the app can't read", () => {
 });
 
 describe("createReleaseUpdater: failures leave the release", () => {
-  it("throws away a changeset whose checksum is wrong, before applying any", async () => {
+  it("throws away a changeset whose checksum is wrong, before applying any, and takes the whole database", async () => {
     const served = await release(3, chain(0, 3));
     const { fetch } = fakeFetch(served, (url) => (url === served.manifest.changesets[2]!.url ? "corrupt" : undefined));
     const { adapter, state } = fakeDatabase({ dataVersion: v(0), layout: 1 });
     const updater = updaterFor(adapter, fetch);
 
-    expect(await updater.update()).toEqual({ status: "failed", dataVersion: v(0), reason: "checksum", cause: { name: "ChecksumMismatch", message: `${served.manifest.changesets[2]!.url} does not match the manifest's SHA-256` } });
+    expect(await updater.update()).toEqual({ status: "replaced", dataVersion: v(3), applyError: { name: "ChecksumMismatch", message: `${served.manifest.changesets[2]!.url} does not match the manifest's SHA-256` } });
     expect(state.applied).toEqual([]);
   });
 
@@ -891,7 +891,13 @@ describe("createReleaseUpdater: gzip", () => {
       throw new Error("incorrect header check");
     };
 
-    expect(await updaterFor(adapter, fetch, { gunzip }).update()).toEqual({ status: "failed", dataVersion: v(0), reason: "gunzip", cause: { name: "Error", message: "incorrect header check" } });
+    expect(await updaterFor(adapter, fetch, { gunzip }).update()).toEqual({
+      status: "failed",
+      dataVersion: v(0),
+      reason: "gunzip",
+      cause: { name: "Error", message: "incorrect header check" },
+      applyError: { name: "Error", message: "incorrect header check" },
+    });
   });
 });
 

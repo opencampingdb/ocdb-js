@@ -144,7 +144,8 @@ export interface ReleaseUpdateResult {
   /** Set when `status` is `failed`: what went wrong behind `reason`, such as the error an adapter call threw. */
   cause?: ReleaseUpdateCause;
   /**
-   * Set when this run's `applyChangesets` threw: the error it threw. The
+   * Set when this run's `applyChangesets` threw: the error it threw. Also set
+   * when a changeset did not match the manifest or did not decompress. The
    * updater then took the whole database, so `status`, `reason` and `cause`
    * say how that went: `replaced` when it worked.
    */
@@ -595,7 +596,16 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
         // failed download leaves it on its release.
         let chain: Uint8Array[] | null = [];
         for (const entry of path) {
-          const bytes = await download(entry, maxChangeset);
+          let bytes: Uint8Array | "too_large";
+          try {
+            bytes = await download(entry, maxChangeset);
+          } catch (error) {
+            // One that is damaged where it is published would otherwise hold the app on its release until the manifest changes.
+            if (!(error instanceof UpdateStopped) || (error.reason !== "checksum" && error.reason !== "gunzip")) throw error;
+            applyError = error.detail;
+            chain = null;
+            break;
+          }
           // Larger once gunzipped than the app can apply, as a manifest without
           // unpacked_bytes, or one that understates it, can hide: take the whole database instead.
           if (bytes === "too_large") {
