@@ -10,7 +10,7 @@
 | `@opencampingdb/places/expo-sqlite` | `@opencampingdb/ocdb-js/places/expo-sqlite` |
 | `@opencampingdb/feedback` | `@opencampingdb/ocdb-js/feedback` |
 
-Only the names of the imports change. 0.1.0 holds the code of `@opencampingdb/places` 0.4.2 and `@opencampingdb/feedback` 0.48.2, the last version of each, with the same calls, options and answers.
+Only the names of the imports change. 0.2.0 holds the code of `@opencampingdb/places` 0.4.3 and `@opencampingdb/feedback` 0.48.3, the last version of each, with the same calls, options and answers. Later versions add to that.
 
 The last versions of the two packages also correct `ATTRIBUTION`. It is now the full line the data's licences ask for:
 
@@ -71,6 +71,6 @@ import { signContributorProof, verifyContributorProof } from "@opencampingdb/ocd
 Moving also brings everything since the version you have:
 
 - From `@opencampingdb/places` 0.3.0: searching by name (`search`), places along a route (`along`), and fixes that keep the last good copy when storing an update fails.
-- From `@opencampingdb/feedback`: read [What changed by version](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#what-changed-by-version) from the version you have to 0.48.2.
+- From `@opencampingdb/feedback`: read [What changed by version](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#what-changed-by-version) from the version you have to 0.48.3.
 
 The types of `places` also know two things already in the data: the `entrances` of a place, and the fact source `gnaf`.
