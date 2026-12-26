@@ -1,0 +1,9 @@
+{
+  // The code every runtime loads, checked without Node's types, so a Node
+  // global such as Buffer or process can't get in.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": []
+  },
+  "include": ["src/places/index.ts", "src/feedback/index.ts"]
+}
