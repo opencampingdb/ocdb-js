@@ -145,8 +145,15 @@ export function createExpoSqliteHost(fs: ExpoSqliteFileSystem, sqlite: ExpoSqlit
             await session.closeAsync();
           }
         });
+      } finally {
+        await db.closeAsync();
+      }
+    },
+    async quickCheck(name) {
+      const db = await connect(name);
+      try {
         const [row] = await db.getAllAsync<Record<string, unknown>>("PRAGMA quick_check(1)", []);
-        if (row?.quick_check !== "ok") throw new Error("the open database is damaged");
+        return row?.quick_check;
       } finally {
         await db.closeAsync();
       }

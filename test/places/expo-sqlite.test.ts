@@ -118,23 +118,16 @@ describe("the Expo SQLite host", () => {
     await assert.rejects(host.gunzip("in.gz", "out.db", 1000), /more than 1000 bytes/);
   });
 
-  it("checks the whole file after applying changesets", async () => {
+  it("answers what SQLite's quick check does, on a connection it closes", async () => {
     for (const answer of ["ok", "*** in database main ***"]) {
       const { fs } = fakeFiles();
-      const applied: Uint8Array[] = [];
       let closed = 0;
       const db = {
-        getAllSync: () => [],
         getAllAsync: async (sql: string) => (sql === "PRAGMA quick_check(1)" ? [{ quick_check: answer }] : []),
         closeAsync: async () => void closed++,
-        createSessionAsync: async () => ({ applyChangesetAsync: async (bytes: Uint8Array) => void applied.push(bytes), closeAsync: async () => {} }),
-        withExclusiveTransactionAsync: (task: (txn: unknown) => Promise<void>) => task(db),
       };
       const host = createExpoSqliteHost(fs, { openDatabaseAsync: async () => db } as unknown as ExpoSqliteModule, null, { gunzip: TestGunzip });
-      const run = host.applyChangesets("ocdb-a.db", [new Uint8Array([1])]);
-      if (answer === "ok") await run;
-      else await assert.rejects(run, /damaged/);
-      assert.equal(applied.length, 1);
+      assert.equal(await host.quickCheck!("ocdb-a.db"), answer);
       assert.equal(closed, 1);
     }
   });

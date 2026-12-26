@@ -216,10 +216,6 @@ export function nodeSqliteHost(folder: string, fetch: FetchLike, options: { bund
       } finally {
         db.close();
       }
-      const check = new DatabaseSync(path(file), { readOnly: true });
-      const found = check.prepare("PRAGMA quick_check(1)").get()?.quick_check;
-      check.close();
-      if (found !== "ok") throw new Error("the open database is damaged");
       log.applied.push(changesets.length);
     },
     async copy(from, to) {

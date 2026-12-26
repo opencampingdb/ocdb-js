@@ -56,8 +56,8 @@ export interface OpenOptions {
   /**
    * Whether `openPlaces` checks for a newer release when it already has a
    * copy. Defaults to true: it opens the copy at once and checks afterwards,
-   * at most once an hour (`CHECK_INTERVAL_MS`), without making the caller
-   * wait. A newer release is swapped in when the check finishes, and
+   * at most once an hour (`CHECK_INTERVAL_MS`), or a day after a check that
+   * found the disk full, without making the caller wait. A newer release is swapped in when the check finishes, and
    * `onUpdate` hears of it. With false, it makes no request unless it has no
    * copy at all, and the app calls `update()` when it chooses.
    */
@@ -260,7 +260,7 @@ const FILES_KEY = "files.json";
 
 /** `openPlaces` checks for a newer release at most this often (one hour, as the data repository asks). `update()` always checks. */
 export const CHECK_INTERVAL_MS = 60 * 60 * 1000;
-/** How long `openPlaces` waits after a check that could not store its release (a full disk, say), as each one downloads the same files. */
+/** How long `openPlaces` waits after a check that found the disk full or left its release open but not stored, as each one downloads the same files. */
 const CHECK_INTERVAL_WHEN_FULL_MS = 24 * 60 * 60 * 1000;
 const placesKey = (manifest: Manifest) => `places-${manifest.places.sha256}.ndjson.gz`;
 const mergedKey = (manifest: Manifest) => (manifest.merged ? `merged-${manifest.merged.sha256}.ndjson.gz` : null);
@@ -301,7 +301,7 @@ export async function isCheckDue(storage: ReleaseStorage): Promise<boolean> {
   }
 }
 
-/** Notes that a check has finished, and whether its release could not be stored. */
+/** Notes that a check has finished, and whether for want of room. */
 export async function markChecked(storage: ReleaseStorage, full: boolean): Promise<void> {
   try {
     await storage.write(CHECKED_KEY, encodeText(JSON.stringify({ checked_at: Date.now(), ...(full ? { full } : {}) })));
@@ -563,7 +563,8 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
     let full = false;
     try {
       const result = await afterManifest(manifestBytes, current, signal);
-      full = result.status === "updated" && result.storageError !== undefined;
+      // One that is open but not stored would be downloaded again by the next launch.
+      full = unstored !== null;
       return result;
     } finally {
       // Written once the check has finished, so an app stopped half way

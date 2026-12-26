@@ -77,12 +77,15 @@ export interface SqliteHost extends ReleaseStorage {
    * mode off, aborting on a conflict where the library lets it (expo-sqlite
    * replaces the row instead). All or nothing: when it throws, the file holds
    * what it held before. The package applies them to a copy of the open file,
-   * never to the file it reads, and checks the copy's release afterwards.
-   * Then checks the whole file with `PRAGMA quick_check(1)`, off the app's
-   * own thread, and throws when it does not answer `ok`: damage where no
-   * change was made would otherwise be copied from release to release.
+   * never to the file it reads, and checks the copy and its release afterwards.
    */
   applyChangesets(file: string, changesets: readonly Uint8Array[]): Promise<void>;
+  /**
+   * What `PRAGMA quick_check(1)` answers for a database file, which reads all
+   * of it. Give it where the library can run it off the app's own thread:
+   * without it the package runs the pragma through `open`, which holds up the app meanwhile.
+   */
+  quickCheck?(file: string): Promise<unknown>;
   /** Copies a file, replacing `to`. */
   copy(from: string, to: string): Promise<void>;
   /** Downloads `url` to `file`, replacing it. Throws when the request fails or answers other than 2xx, or when `signal` stops it. */
@@ -116,8 +119,9 @@ const APPLY_FAILED_KEY = "apply-failed.txt";
  * downloaded again until the manifest changes or the package reads more.
  */
 const DATABASE_FAILED_KEY = "database-failed.txt";
-/** The database file a read found damaged, for the next launch to replace. */
+/** The database file a read found damaged, for the next launch to replace, with `TRIED` once a check could not. */
 const DAMAGED_KEY = "damaged.txt";
+const TRIED = " tried";
 const isDatabaseFile = (name: string) => /^ocdb-[A-Za-z0-9_-]+\.db$/.test(name);
 /** Files this backend makes and may tidy away: databases, their journals and temporary downloads. */
 const isOwnFile = (name: string) => /^(ocdb-[A-Za-z0-9_-]+\.db(-journal|-wal|-shm)?|download-.*|changeset-.*)$/.test(name);
@@ -341,6 +345,8 @@ class Stop extends Error {
   constructor(
     readonly reason: UpdateFailure,
     message: string,
+    /** Whether the disk is full, as against any other failure of storage. */
+    readonly full = false,
   ) {
     super(message);
   }
@@ -353,7 +359,8 @@ async function step<T>(reason: UpdateFailure, run: () => Promise<T>): Promise<T>
   } catch (error) {
     if (error instanceof Stop) throw error;
     if (error instanceof ReleaseError) throw new Stop(error.problem === "format" ? "manifest" : error.problem, error.message);
-    throw new Stop(isDiskFull(error) ? "storage" : reason, message(error));
+    const full = isDiskFull(error);
+    throw new Stop(full ? "storage" : reason, message(error), full);
   }
 }
 
@@ -401,7 +408,23 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   /** Remembers that a read found the open file damaged, so that this run's next check, and the next launch, replace it. */
   function noteDamage(o: Open) {
     o.damaged = true;
-    if (o === current) void damaged.write(o.file);
+    if (o === current) void damaged.read().then((noted) => (noted === o.file + TRIED ? undefined : damaged.write(o.file)));
+  }
+
+  /** Whether a database's pages all hold together. */
+  async function isWhole(file: string): Promise<boolean> {
+    try {
+      if (host.quickCheck) return (await host.quickCheck(file)) === "ok";
+      const conn = await host.open(file);
+      try {
+        return conn.all("PRAGMA quick_check(1)")[0]?.quick_check === "ok";
+      } finally {
+        await conn.close().catch(() => {});
+      }
+    } catch (error) {
+      if (isDamage(error)) return false;
+      throw error;
+    }
   }
 
   /** `openOnce`, tried a second time when the host fails, as a database that is locked for a moment can make it. */
@@ -526,10 +549,15 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   // readable database at all, is let go, so the bundled copy is named and the file tidied away.
   let unopened: string | null = null;
   let unopenedRelease: { data_version: string; generated: string | null } | null = null;
+  // A damaged copy is replaced without waiting for a check to be due, but only once, or a full
+  // disk would mean a download at each launch.
+  let damageIsNew = false;
   if (stored) {
     try {
       open = await openFile(stored.file, "storage");
-      open.damaged = (await damaged.read()) === stored.file;
+      const noted = await damaged.read();
+      damageIsNew = noted === stored.file;
+      open.damaged = damageIsNew || noted === stored.file + TRIED;
     } catch (error) {
       const refused = error instanceof ReleaseError && error.problem === "format";
       if (!refused && !isBroken(error) && (await host.list().catch(() => [] as string[])).includes(stored.file)) {
@@ -544,12 +572,14 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       const bundled = host.bundled;
       const manifest = databaseManifest(bundled.manifest instanceof Uint8Array ? decodeText(bundled.manifest) : bundled.manifest);
       // Only a bundled copy known to be newer replaces the stored one: never one whose time, or
-      // the stored one's, cannot be read. A stored one found damaged gives way to the same release too.
-      if (!open || isOlderRelease(open.release, manifest.manifest) || (open.damaged && open.release.data_version === manifest.manifest.data_version)) {
+      // the stored one's, cannot be read. A stored one found damaged gives way to the same release too, once that is seen to be whole.
+      const mends = open?.damaged === true && open.release.data_version === manifest.manifest.data_version;
+      if (!open || mends || isOlderRelease(open.release, manifest.manifest)) {
         const file = newDatabaseName();
         await bundled.copyTo(file);
         const copy = await openFile(file, "bundled").catch(() => null);
-        if (!copy) {
+        if (!copy || (mends && !(await isWhole(file).catch(() => false)))) {
+          await copy?.conn.close().catch(() => {});
           await removeQuietly(file);
           throw new ReleaseError("parse", "the bundled database could not be read");
         }
@@ -615,6 +645,15 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
         await databaseFailed.write(`parse ${failedKey}`);
         throw new Stop("parse", `the downloaded database holds ${next.release.data_version}, the manifest names ${m.manifest.data_version}`);
       }
+      try {
+        if (!(await step("parse", () => isWhole(file)))) {
+          await databaseFailed.write(`parse ${failedKey}`);
+          throw new Stop("parse", "the downloaded database is damaged");
+        }
+      } catch (error) {
+        await next.conn.close().catch(() => {});
+        throw error;
+      }
       return next;
     } catch (error) {
       await removeQuietly(DOWNLOAD);
@@ -644,6 +683,9 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
     return chain;
   }
 
+  /** Whether the run under way found the disk full. */
+  let ranOutOfRoom = false;
+
   /**
    * Fetches the manifest and, when it names a release newer than the open
    * one, or the open one in another layout, moves to that release: by
@@ -651,10 +693,9 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
    */
   async function runUpdate(signal?: AbortSignal): Promise<UpdateResult> {
     let fetched = false;
-    let full = false;
+    ranOutOfRoom = false;
     try {
       const result = await checkOnce(() => (fetched = true), signal);
-      full = result.reason === "storage" || result.stored === false;
       lastUpdate = result;
       // A stored file that did not open stays named until an update moves to a newer release:
       // a manifest that offers nothing newer than the open copy says nothing about that file,
@@ -666,7 +707,11 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       return result;
     } finally {
       // Not noted when the manifest could not be fetched, or the app stopped the check, so the next open checks again.
-      if (fetched && !signal?.aborted) await markChecked(host, full);
+      if (fetched && !signal?.aborted) {
+        // One that is open but not stored would be downloaded again by the next launch.
+        await markChecked(host, ranOutOfRoom || unstored);
+        if (current?.damaged) await damaged.write(current.file + TRIED);
+      }
     }
   }
 
@@ -741,9 +786,11 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
             await step("storage", () => host.copy(from.file, file));
             try {
               await host.applyChangesets(file, chain);
+              // Damage where no change was made would otherwise be copied from release to release.
+              if (!(await isWhole(file))) throw new Error("the open database is damaged");
             } catch (error) {
-              // A full disk says nothing about the changesets, and the whole database would need more room.
-              if (isDiskFull(error)) throw new Stop("storage", message(error));
+              // A disk that is full or fails says nothing about the changesets, and the whole database would need more room.
+              if (isDiskFull(error) || /disk I\/O error/i.test(message(error))) throw new Stop("storage", message(error), isDiskFull(error));
               // An apply that fails once fails the same way again, so this manifest's whole
               // database is taken now and on later runs.
               applyError = message(error);
@@ -794,7 +841,8 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       unstored = storageError !== undefined;
       await applyFailed.write(null);
       await databaseFailed.write(null);
-      if (storageError === undefined) await damaged.write(null);
+      // Unless a read has found the new one damaged already.
+      if (storageError === undefined && (await damaged.read()) !== next.file) await damaged.write(null);
       const why = [applyError === undefined ? null : `the changesets did not apply (${applyError}), so the whole database was downloaded`, storageError ?? null].filter((text) => text !== null);
       const result: UpdateResult = { status: "updated", dataVersion: next.release.data_version, stored: storageError === undefined };
       if (why.length > 0) result.message = why.join("; ");
@@ -803,6 +851,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       const extra = applyError === undefined ? "" : ` (after the changesets did not apply: ${applyError})`;
       if (error instanceof Unsupported) return { status: "format_unsupported", dataVersion: dataVersion(), message: error.message + extra };
       const stop = error instanceof Stop ? error : new Stop("parse", message(error));
+      ranOutOfRoom = stop.full;
       return { status: "failed", dataVersion: dataVersion(), reason: stop.reason, message: stop.message + extra };
     }
   }
@@ -923,7 +972,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
     update: shareUpdates(runUpdate, options.onUpdate),
   };
 
-  if (opened.source !== "download" && options.update !== false && (opened.damaged || (await isCheckDue(host)))) {
+  if (opened.source !== "download" && options.update !== false && ((damageIsNew && opened.damaged) || (await isCheckDue(host)))) {
     places.update().catch(() => {
       // update() answers failures; this only keeps a surprise off the console.
     });
