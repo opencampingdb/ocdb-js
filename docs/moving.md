@@ -60,6 +60,12 @@ Move an app in one go. Two feedback clients over the same storage, one from each
 
 An app that keeps a copy of the feedback source, from `packages/sdk/src` in [feedback-engine](https://github.com/opencampingdb/feedback-engine), can install this package instead. To keep copying, take `src/feedback` from this repository at a release tag. A check that compares your copy with `packages/sdk/src` needs the new repository and folder too.
 
+The package has no imports for single files. If your code imports one file of its copy, such as `contributor-proof.ts` on a server, import the same names from `@opencampingdb/ocdb-js/feedback`. A bundler leaves out what you do not use:
+
+```ts
+import { signContributorProof, verifyContributorProof } from "@opencampingdb/ocdb-js/feedback";
+```
+
 ## If you are on an earlier version
 
 Moving also brings everything since the version you have:
