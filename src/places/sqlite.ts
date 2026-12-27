@@ -621,7 +621,11 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   /** Remembers that a read found the open file damaged, so that this run's next check, and the next launch, replace it. */
   function noteDamage(o: Open) {
     o.damaged = true;
-    if (o === current) void damaged.read().then((noted) => (noted === o.file + TRIED ? undefined : damaged.write(o.file)));
+    void (async () => {
+      // One a newer copy waits to take over from matters only while the next launch would open it.
+      if (o !== current && (await isUnnamed(o.file))) return;
+      if ((await damaged.read()) !== o.file + TRIED) await damaged.write(o.file);
+    })();
   }
 
   /** Whether a database's pages all hold together. */
@@ -1055,17 +1059,20 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       // With no wait between these, as the app may call `swapIn` in any.
       const previous = current;
       const wasUnstored = unstored;
-      const isRead = previous !== null && previous === shown;
+      const read = shown;
       current = next;
       unstored = storageError !== undefined;
-      if (!options.holdUpdates || !shown) shown = next;
+      // One found damaged gives way at once, as the app can read nothing from the damaged part of it.
+      const holds = options.holdUpdates === true && read !== null && !read.damaged;
+      if (!holds) shown = next;
       // A copy the app still reads goes when `swapIn` lets go of it.
-      if (previous && !(isRead && options.holdUpdates)) {
-        await letGo(previous);
+      for (const old of new Set(holds ? [previous] : [previous, read])) {
+        if (!old || (holds && old === read)) continue;
+        await letGo(old);
         // Kept when the pointer still names it, for the next launch: not when that one was not stored
         // either, unless the pointer names it all the same (its write took effect and then failed) or cannot be read.
-        if (storageError === undefined || (wasUnstored && (await isUnnamed(previous.file)))) await removeQuietly(previous.file);
-        else replaced.add(previous.file);
+        if (storageError === undefined || (wasUnstored && (await isUnnamed(old.file)))) await removeQuietly(old.file);
+        else replaced.add(old.file);
       }
       if (storageError === undefined) await removeReplaced();
       await applyFailed.write(null);

@@ -113,6 +113,14 @@ describe("own data", () => {
     await assert.rejects(openPlaces({ own: bad[0] }), /^RangeError: setOwn: places\[0\]/);
   });
 
+  it("takes values as deep as the limit", async () => {
+    for (const [, places] of await openBoth(fixture.places, fixture.merged)) {
+      const tags: unknown = JSON.parse("[".repeat(63) + "]".repeat(63));
+      places.setOwn({ edits: [{ id: "ocdb_1", changes: { facts: { tags } } }] });
+      assert.deepEqual((places.get("ocdb_1")?.facts as Record<string, unknown>).tags, tags);
+    }
+  });
+
   it("keeps a copy, and gives a field named __proto__ no meaning", async () => {
     for (const [, places] of await openBoth(fixture.places, fixture.merged)) {
       const facts: Record<string, unknown> = JSON.parse('{"__proto__": {"toilets": true}, "showers": true}');

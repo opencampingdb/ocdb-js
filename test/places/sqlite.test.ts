@@ -783,8 +783,14 @@ describe("the SQLite backend", () => {
     const server = fakeServer();
     const release = publish(server, makeSqliteRelease({ layout, places: many }));
     const folder = temporaryFolder();
-    const launch = (options: { bundled?: SqliteRelease; update?: boolean } = {}) =>
-      openPlaces({ fetch: server.fetch, manifestUrl: MANIFEST_URL, sqlite: nodeSqliteHost(folder, server.fetch, options.bundled ? { bundled: options.bundled } : {}), update: options.update ?? false });
+    const launch = (options: { bundled?: SqliteRelease; update?: boolean; hold?: boolean; failPointer?: () => boolean } = {}) =>
+      openPlaces({
+        fetch: server.fetch,
+        manifestUrl: MANIFEST_URL,
+        sqlite: nodeSqliteHost(folder, server.fetch, { ...(options.bundled ? { bundled: options.bundled } : {}), ...(options.failPointer ? { failPointer: options.failPointer } : {}) }),
+        update: options.update ?? false,
+        holdUpdates: options.hold,
+      });
     await launch();
     const file = join(folder, JSON.parse(readFileSync(join(folder, "database.json"), "utf8")).file);
     const bytes = readFileSync(file);
@@ -826,6 +832,32 @@ describe("the SQLite backend", () => {
     await vi.waitFor(() => assert.equal(places.lastUpdate?.status, "updated"));
     assert.equal(places.all().length, 400);
     assert.ok(!readdirSync(online.folder).includes("damaged.txt"));
+  });
+
+  it("swaps in at once what replaces a damaged copy, though updates are held", async () => {
+    const { server, folder, launch, many } = await damagedCopy();
+    const places = await launch({ hold: true });
+    publish(server, makeSqliteRelease({ layout, n: 2, places: many }));
+    assert.equal((await places.update()).status, "ready");
+    assert.throws(() => places.all());
+    publish(server, makeSqliteRelease({ layout, n: 3, places: many }));
+    assert.deepEqual(await places.update(), { status: "updated", dataVersion: dataVersion(3), stored: true });
+    assert.equal(places.waitingVersion, null);
+    assert.equal(places.all().length, 400);
+    assert.equal(readdirSync(folder).filter((name) => name.endsWith(".db")).length, 1);
+  });
+
+  it("notes damage to the copy the next launch opens, though a newer one waits", async () => {
+    const { server, folder, launch, many } = await damagedCopy();
+    const places = await launch({ hold: true, failPointer: () => true });
+    publish(server, makeSqliteRelease({ layout, n: 2, places: many }));
+    const result = await places.update();
+    assert.deepEqual([result.status, result.stored], ["ready", false]);
+    assert.throws(() => places.all());
+    await vi.waitFor(() => assert.ok(readdirSync(folder).includes("damaged.txt")));
+    const next = await launch({ update: true });
+    await vi.waitFor(() => assert.equal(next.lastUpdate?.status, "updated"));
+    assert.equal(next.all().length, 400);
   });
 
   it("never carries damage no read has found into the next release", async () => {

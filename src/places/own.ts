@@ -79,6 +79,10 @@ const finite = (_: string, value: unknown) => {
   return value;
 };
 
+/** Levels of arrays and objects in a field: more than any record has, and few enough for every reader of JSON. */
+const DEEPEST = 64;
+const isTooDeep = (value: unknown, left = DEEPEST): boolean => typeof value === "object" && value !== null && (left === 0 || Object.values(value).some((one) => isTooDeep(one, left - 1)));
+
 /** Checks own data and copies it. Throws a RangeError that names what is wrong, as a place left out silently would be hard to find. */
 export function checkOwn(own: OwnData): CheckedOwn {
   const bad = (what: string): never => {
@@ -124,6 +128,7 @@ export function checkOwn(own: OwnData): CheckedOwn {
 /** Checks what every record must hold, and fills in the group of a new kind. */
 function checkChanges(changes: Fields, where: string, bad: (what: string) => never): Fields {
   if ("id" in changes) bad(`${where}.id cannot be changed`);
+  if (Object.values(changes).some((value) => isTooDeep(value))) bad(`${where} holds arrays or objects more than ${DEEPEST} deep`);
   for (const name of ["kind", "group", "status", "updated"]) {
     if (name in changes && (typeof changes[name] !== "string" || changes[name] === "")) bad(`${where}.${name} must be a text`);
   }
