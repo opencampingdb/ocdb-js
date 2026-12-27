@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, it } from "vitest";
 import { openPlaces, type ListOptions, type Places, type SqliteConnection, type Where } from "../../src/places/index.js";
 import { MANIFEST_URL, fakeServer, fixturePlaces, makeRelease } from "./helpers.js";
@@ -176,6 +177,23 @@ describe("list, count and countSearch", () => {
     assert.deepEqual(sqlite.list({ where: { states: ["NSW"] } }), []);
   });
 
+  it("does not stop at a record that is not JSON, and refuses a list that holds no text", async () => {
+    const server = fakeServer();
+    const release = makeSqliteRelease({ places: some });
+    const db = new DatabaseSync(release.databasePath);
+    db.exec("UPDATE places SET record = '{bad' WHERE id = 'c'");
+    db.close();
+    const bundled = { ...release, manifest: release.manifest };
+    const places = await openPlaces({ fetch: server.fetch, manifestUrl: MANIFEST_URL, update: false, sqlite: nodeSqliteHost(temporaryFolder(), server.fetch, { bundled }) });
+    const where: Where = { cost: "free", includeUnknown: ["cost"] };
+    assert.deepEqual(places.list({ where }).map(({ id }) => id), ["a", "b"]);
+    assert.deepEqual(places.list().map(({ id }) => id), ["a", "b", "c"]);
+    assert.equal(places.count({ where, facts: ["toilets"] }).total, 2);
+    assert.deepEqual(places.count({ facts: ["toilets"] }).byFact, { toilets: { yes: 1, no: 0, unknown: 2 } });
+    assert.deepEqual(ids(places.near(0, 179, { where })), ["a"]);
+    for (const list of [[null], [undefined], "a"]) assert.throws(() => places.list({ where: { notIds: list as unknown as string[] } }), /^RangeError: list: where\.notIds/);
+  });
+
   it("finds a few places among many, past the first ones it reads", async () => {
     const many = Array.from({ length: 2500 }, (_, i) => at(`p${String(i).padStart(5, "0")}`, i / 1000, 0, i % 900 === 899 ? { facts: { fee: true } } : {}));
     const { ndjson, sqlite } = await openBoth(many);
@@ -192,15 +210,32 @@ describe("reads through promises", () => {
     let go = () => {};
     const gate = new Promise<void>((resolve) => (go = resolve));
     const { sqlite, server } = await openBoth(whole(), () => gate);
-    const reading = [sqlite.async.list(), sqlite.async.search("wattle")] as const;
+    const reading = Promise.all([sqlite.async.list(), sqlite.async.search("wattle"), sqlite.async.count({ where: { cost: "free" } })]);
     publish(server, makeSqliteRelease({ n: 2, places: whole().slice(0, 1) }));
-    const updating = sqlite.update();
+    let updated = false;
+    const updating = sqlite.update().then((result) => ((updated = true), result));
     while (sqlite.size !== 1) await new Promise((resolve) => setTimeout(resolve, 1));
+    // Long enough for the update to reach the close, were it not to wait.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(updated, false);
     go();
-    assert.equal((await reading[0]).length, sparse.length);
-    assert.equal((await reading[1]).length, 20);
+    const [list, found, counts] = await reading;
+    assert.deepEqual([list.length, found.length, counts.total + counts.unknown], [sparse.length, 20, 54]);
     assert.equal((await updating).status, "updated");
     assert.equal((await sqlite.async.list()).length, 1);
+  });
+
+  it("take the options as they were when called, and refuse bad ones without reading anything", async () => {
+    let queries = 0;
+    const { sqlite } = await openBoth(whole(), async () => void queries++);
+    assert.deepEqual(await sqlite.async.search("wattle", { limit: 0 }), []);
+    await assert.rejects(sqlite.async.search("wattle", { where: { month: 13 } }), RangeError);
+    assert.equal(queries, 0);
+    const options = { where: { cost: "free" } as Where, kinds: ["dump_point" as const] };
+    const [found, counted] = [sqlite.async.search("wattle", options), sqlite.async.countSearch("wattle", options)];
+    options.where = {};
+    options.kinds.pop();
+    assert.deepEqual([await found, await counted], [sqlite.search("wattle", { where: { cost: "free" }, kinds: ["dump_point"] }), sqlite.countSearch("wattle", { where: { cost: "free" }, kinds: ["dump_point"] })]);
   });
 
   it("read the words of a release once for searches made together", async () => {

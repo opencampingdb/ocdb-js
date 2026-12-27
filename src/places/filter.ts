@@ -76,7 +76,7 @@ export function checkFilter(options: ListOptions, call: string): Filter {
     }
   }
   return {
-    bounds: bounds ?? undefined,
+    bounds: bounds ? { ...bounds } : undefined,
     kinds: kinds ? new Set<string>(kinds) : null,
     groups: groups ? new Set<string>(groups) : null,
     where: checkWhere(options.where, call),
@@ -113,7 +113,8 @@ export function filterSql({ bounds, kinds, groups, where, includeClosed }: Filte
   if (!includeClosed) all.push("status <> 'closed'");
   for (const [column, wanted] of [["kind", kinds], ['"group"', groups]] as const) {
     if (!wanted) continue;
-    all.push(`${column} IN (SELECT value FROM json_each(?))`);
+    // With `+`, SQLite looks by position. It would otherwise read every place of the kind, which is quicker only for a tall box.
+    all.push(`${bounds && bounds.north - bounds.south < 5 ? "+" : ""}${column} IN (SELECT value FROM json_each(?))`);
     values.push(JSON.stringify([...wanted]));
   }
   if (bounds) {

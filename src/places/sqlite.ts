@@ -1,4 +1,4 @@
-import type { Place } from "./generated.js";
+import type { Group, Kind, Place } from "./generated.js";
 import { ATTRIBUTION, displayName as displayNameOf } from "./display.js";
 import {
   SUMMARY_COLUMNS,
@@ -455,19 +455,28 @@ function* howMany(filter: Filter, ids?: readonly string[]): Read<number> {
   return Number(row?.n ?? 0);
 }
 
-/** The reads that look through the words of a release. */
+type Search<T> = (index: SearchIndex) => Read<T>;
+
+/** The reads that look through the words of a release. The options are checked first, as reading the words takes a while. */
 const searches = {
-  *search(index: SearchIndex, text: string, options: SearchOptions = {}): Read<FoundPlace[]> {
+  /** Null when the options leave nothing to find. */
+  search(text: string, options: SearchOptions = {}): Search<FoundPlace[]> | null {
     const limit = searchLimit(options);
     const filter = checkFilter(options, "search");
-    return limit === 0 ? [] : yield* readable(index.search(text, options), limit, filter);
+    if (limit === 0) return null;
+    const { kinds, groups, bounds } = filter;
+    // A copy, as the app may change its own while the words are read.
+    const wanted = { near: options.near && { ...options.near }, bounds, kinds: kinds ? ([...kinds] as Kind[]) : undefined, groups: groups ? ([...groups] as Group[]) : undefined };
+    return (index) => readable(index.search(text, wanted), limit, filter);
   },
-  *countSearch(index: SearchIndex, text: string, options: SearchOptions = {}): Read<SearchCounts> {
+  countSearch(text: string, options: SearchOptions = {}): Search<SearchCounts> {
     const filter = checkFilter(options, "countSearch");
-    const ids = index.search(text, { bounds: filter.bounds }).map(({ id }) => id);
-    if (ids.length === 0) return { total: 0, hidden: 0 };
-    const total = yield* howMany(filter, ids);
-    return { total, hidden: (yield* howMany(checkFilter({ includeClosed: filter.includeClosed }, "countSearch"), ids)) - total };
+    return function* (index) {
+      const ids = index.search(text, { bounds: filter.bounds }).map(({ id }) => id);
+      if (ids.length === 0) return { total: 0, hidden: 0 };
+      const total = yield* howMany(filter, ids);
+      return { total, hidden: (yield* howMany(checkFilter({ includeClosed: filter.includeClosed }, "countSearch"), ids)) - total };
+    };
   },
 };
 
@@ -1049,7 +1058,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   }
 
   /** Runs a search through promises, holding the release open while its words are read too. */
-  function searchAsync<T>(o: Open, search: (index: SearchIndex) => Read<T>): Promise<T> {
+  function searchAsync<T>(o: Open, search: Search<T>): Promise<T> {
     const running = searchIndexAsync(o).then((index) => runAsync(o, search(index)));
     o.reading.add(running);
     const done = () => void o.reading.delete(running);
@@ -1098,11 +1107,13 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
     count: (...args) => run(now(), reads.count(...args)),
     search(text, searchOptions) {
       const o = now();
-      return run(o, searches.search(searchIndex(o), text, searchOptions));
+      const search = searches.search(text, searchOptions);
+      return search ? run(o, search(searchIndex(o))) : [];
     },
     countSearch(text, searchOptions) {
       const o = now();
-      return run(o, searches.countSearch(searchIndex(o), text, searchOptions));
+      const search = searches.countSearch(text, searchOptions);
+      return run(o, search(searchIndex(o)));
     },
     async: {
       get: (...args) => runAsync(now(), reads.get(...args)),
@@ -1110,8 +1121,11 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       along: (...args) => runAsync(now(), reads.along(...args)),
       list: (...args) => runAsync(now(), reads.list(...args)),
       count: (...args) => runAsync(now(), reads.count(...args)),
-      search: (text, searchOptions) => searchAsync(now(), (index) => searches.search(index, text, searchOptions)),
-      countSearch: (text, searchOptions) => searchAsync(now(), (index) => searches.countSearch(index, text, searchOptions)),
+      async search(text, searchOptions) {
+        const search = searches.search(text, searchOptions);
+        return search ? searchAsync(now(), search) : [];
+      },
+      countSearch: async (text, searchOptions) => searchAsync(now(), searches.countSearch(text, searchOptions)),
     },
     displayName(place) {
       return displayNameOf(place);

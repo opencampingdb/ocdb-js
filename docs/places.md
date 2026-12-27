@@ -153,7 +153,7 @@ const stops = places.near(-33.87, 151.21, {
 | `minNights: 2` | Leaves out places whose stay limit is shorter. A limit of 12 to 24 hours is one night. | Kept |
 | `nearWater: { kind, withinM }` | Places measured to be that near a `beach` (bays too), `water` (a named river, creek or lake), a `boat_ramp`, or `any` of these or swimming. | Left out |
 | `states: ["NSW", "ACT"]` | Places in these states and territories. SQLite backend only: see below. | Left out |
-| `ids`, `notIds` | Only, or all but, the places with these ids, such as a person's own list. | |
+| `ids`, `notIds` | Only, or all but, the places with these ids, such as a person's own list. Pass saved ids through `resolveId` first, so a place that has since been merged is found under its new id. | |
 | `confirmedOnly: true` | Leaves out places a traveller added, or another source lists, that nobody has found there yet. | Kept |
 
 - `includeUnknown: ["cost", "dogs", "has"]` names the filters that also let in places that do not say. Show then which of them do not.
@@ -182,7 +182,7 @@ const { total, unknown, byKind, byFact } = places.count({ ...options, facts: ["t
 const pins = await places.async.list({ groups: ["overnight"] });
 ```
 
-A read of the whole release takes a while on a phone: `list` and `count` with no `bounds`, and the first `search`. `places.async` has the same reads with the same answers, through promises. With `expoSqliteDatabase()`, SQLite then runs off the JavaScript thread, so the app keeps running meanwhile. Each read answers from the release that was open when it was called, even if an update moves on to another. The NDJSON backend has everything in memory, so its promises only wrap the same work.
+A read of the whole release takes a while on a phone: `list` and `count` with no `bounds`, and the first `search`. `places.async` has the same reads with the same answers, through promises. With `expoSqliteDatabase()`, SQLite then runs off the JavaScript thread. The rows are still made into objects on it at the end, so give `bounds` where you can. Each read answers from the release that was open when it was called, even if an update moves on to another. The NDJSON backend has everything in memory, so its promises only wrap the same work.
 
 ### Storage
 

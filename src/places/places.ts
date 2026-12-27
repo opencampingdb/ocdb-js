@@ -717,7 +717,7 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
   /** The options once checked, refusing `states` where the release does not say which state a place is in. */
   function filterOf(options: ListOptions, call: string): Filter {
     const filter = checkFilter(options, call);
-    if (filter.where.states) {
+    if (filter.where.states?.size) {
       current.hasStates ??= current.release.places.some((place) => typeof place.state === "string");
       if (!current.hasStates) throw new Error(`${call}: this release's places.ndjson does not give each place's state, so where.states needs the SQLite backend`);
     }

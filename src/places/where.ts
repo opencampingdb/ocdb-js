@@ -62,9 +62,9 @@ export interface Where {
   nearWater?: { kind: "any" | "beach" | "water" | "boat_ramp"; withinM: number } | undefined;
   /** Only these states and territories, such as `["NSW", "ACT"]`. */
   states?: readonly string[] | undefined;
-  /** Only the places with these ids. */
+  /** Only the places with these ids. An id a place had before a merge finds nothing: pass saved ids through `resolveId` first. */
   ids?: readonly string[] | undefined;
-  /** Leaves out the places with these ids. */
+  /** Leaves out the places with these ids, passed through `resolveId` first as for `ids`. */
   notIds?: readonly string[] | undefined;
   /** Leaves out places a traveller added, or another source lists, that nobody has found there yet. */
   confirmedOnly?: boolean | undefined;
@@ -107,7 +107,9 @@ export function checkWhere(options: Where | undefined, call: string): CheckedWhe
   };
   for (const name of Object.keys(where)) if (!Object.hasOwn(NAMES, name)) bad(`${name} is not a filter`);
   for (const name of ["has", "hasNot", "states", "ids", "notIds", "includeUnknown"] as const) {
-    if (where[name] !== undefined && !Array.isArray(where[name])) bad(`${name} must be an array`);
+    const items: unknown = where[name];
+    // One null in a list would make SQLite leave out every place.
+    if (items !== undefined && !(Array.isArray(items) && items.every((item) => typeof item === "string"))) bad(`${name} must be an array of strings`);
   }
   const setOf = (items: readonly string[] | undefined) => (items ? new Set(items) : undefined);
   const oneOf = (name: keyof Where, values: readonly string[]) => {
@@ -120,7 +122,7 @@ export function checkWhere(options: Where | undefined, call: string): CheckedWhe
   oneOf("roads", ["2wd"]);
   for (const name of ["has", "hasNot"] as const) {
     // The names go in the SQL, and a later release may have facts this package does not know.
-    if (where[name]?.some((fact) => typeof fact !== "string" || !/^[a-z0-9_]{1,64}$/.test(fact))) bad(`${name} must hold names of facts`);
+    if (where[name]?.some((fact) => !/^[a-z0-9_]{1,64}$/.test(fact))) bad(`${name} must hold names of facts`);
   }
   if (where.includeUnknown?.some((name) => !UNKNOWNS.includes(name))) bad(`includeUnknown must hold only ${UNKNOWNS.join(", ")}`);
   const month = where.month ?? new Date().getMonth() + 1;
@@ -132,7 +134,12 @@ export function checkWhere(options: Where | undefined, call: string): CheckedWhe
     const most = kind === "water" ? 300 : 5000;
     if (typeof withinM !== "number" || !(withinM >= 0 && withinM <= most)) bad(`nearWater.withinM must be from 0 to ${most} for ${kind}, as far as the release measures`);
   }
-  return { ...where, month, states: setOf(where.states), ids: setOf(where.ids), notIds: setOf(where.notIds) };
+  // Copies, as a read through promises may still use them after the app has changed its own.
+  const copy = <T>(items: readonly T[] | undefined) => (items ? [...items] : undefined);
+  return {
+    ...where, month, has: copy(where.has), hasNot: copy(where.hasNot), includeUnknown: copy(where.includeUnknown), nearWater: where.nearWater && { ...where.nearWater },
+    states: setOf(where.states), ids: setOf(where.ids), notIds: setOf(where.notIds),
+  };
 }
 
 /** The months a seasonal place takes dogs, as whether it does in `month`, or undefined when they cannot be read. */
@@ -245,13 +252,13 @@ function staySql(where: CheckedWhere): string[] {
   for (const fact of where.has ?? []) add(isTrue(fact), "has");
   for (const fact of where.hasNot ?? []) out.push(`${typeSql(fact)} IS NOT 'true'`);
   if (where.vehicle) {
-    // A value of its own for false, which json_extract gives as the number 0.
-    const [first, second] = VEHICLES[where.vehicle].map((fact) => `CASE ${typeSql(fact)} WHEN 'false' THEN 'no' ELSE ${factSql(fact)} END`);
+    // A value of its own for false, which json_extract gives as the number 0: a blob, which no JSON holds.
+    const [first, second] = VEHICLES[where.vehicle].map((fact) => `CASE ${typeSql(fact)} WHEN 'false' THEN x'00' ELSE ${factSql(fact)} END`);
     const takes = second ? `coalesce(${first}, ${second})` : first;
-    out.push(`coalesce(${takes}, '') NOT IN (${where.roads === "2wd" ? "'no', 'offroad'" : "'no'"})`);
+    out.push(`coalesce(${takes}, '') NOT IN (${where.roads === "2wd" ? "x'00', 'offroad'" : "x'00'"})`);
   }
   if (where.roads === "2wd") out.push(`coalesce(${factSql("access")}, '') NOT IN ('4wd', 'awd')`);
-  if (where.minNights !== undefined) out.push(`coalesce(${NIGHTS_SQL}, 1e9) >= ${where.minNights}`);
+  if (where.minNights !== undefined) out.push(`coalesce(${NIGHTS_SQL}, 9e999) >= ${where.minNights}`);
   if (where.nearWater) out.push(waterSql(where.nearWater));
   return out;
 }
@@ -287,7 +294,7 @@ const NIGHTS_SQL = (() => {
 function waterSql({ kind, withinM }: NonNullable<Where["nearWater"]>): string {
   // coalesce, as NULL would make the whole condition NULL where it is negated or joined.
   const within = (fact: string, types?: readonly string[]) =>
-    `coalesce(${factSql(`${fact}.distance_m`)} <= ${withinM}${types ? ` AND ${factSql(`${fact}.type`)} IN (${listSql(types)})` : ""}, 0)`;
+    `coalesce(${typeSql(`${fact}.distance_m`)} IN ('integer', 'real') AND ${factSql(`${fact}.distance_m`)} <= ${withinM}${types ? ` AND ${factSql(`${fact}.type`)} IN (${listSql(types)})` : ""}, 0)`;
   const beach = `(${within("nearest_beach")} OR ${within("nearest_feature", ["beach", "bay"])})`;
   const water = `(${within("nearest_waterway")} OR ${within("nearest_feature", ["water"])})`;
   const ramp = `(${typeSql("boat_ramp_nearby")} IS 'true' OR (${typeSql("boat_ramp_nearby")} IS NOT 'false' AND ${within("nearest_boat_ramp")}))`;
