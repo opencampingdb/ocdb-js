@@ -1,5 +1,6 @@
 import type { Group, Kind, Place } from "./generated.js";
 import { EARTH_RADIUS_KM } from "./grid.js";
+import type { Where } from "./where.js";
 
 /** A point on the Earth, in degrees. */
 export interface Point {
@@ -16,6 +17,8 @@ export interface AlongOptions {
   kinds?: readonly Kind[] | undefined;
   /** Only these groups, such as `overnight` for places to stay. */
   groups?: readonly Group[] | undefined;
+  /** Only places that pass these filters, such as `{ cost: "free" }`. */
+  where?: Where | undefined;
   /** The most places to return, the first along the route. Defaults to 100. */
   limit?: number | undefined;
   /** Whether to include places whose `status` is `closed`. Defaults to false. */
@@ -185,15 +188,14 @@ export const isPoint = (value: Point | undefined): boolean =>
   Number.isFinite(value?.lat) && Math.abs(value!.lat) <= 90 && Number.isFinite(value?.lon) && Math.abs(value!.lon) <= 180;
 
 /**
- * The ids of the places near a route, in the order the route passes them.
- * `locate` gives every place in a circle, and may give others and the same one twice.
+ * The ids of the places near a route, in the order the route passes them. It
+ * yields circles, and takes back every place in each, which may hold others and the same one twice.
  * All are returned, for the caller to take the first `limit` it can read.
  */
-export function alongRoute(
+export function* alongRoute(
   route: readonly Point[],
   options: AlongOptions,
-  locate: (centre: Point, radiusKm: number) => Iterable<{ id: string; location: Point }>,
-): { limit: number; found: Array<Nearest & { id: string }> } {
+): Generator<{ centre: Point; radiusKm: number }, { limit: number; found: Array<Nearest & { id: string }> }, Iterable<{ id: string; location: Point }>> {
   const withinKm = options.withinKm ?? 5;
   const fromKm = options.fromKm ?? 0;
   if (route.length === 0) throw new RangeError("along: route must have at least one point");
@@ -208,7 +210,7 @@ export function alongRoute(
   const line = new Route(route, withinKm, fromKm);
   const found = new Map<string, Nearest>();
   for (const part of line.parts) {
-    for (const { id, location } of locate(part.centre, part.radiusKm)) {
+    for (const { id, location } of yield part) {
       const nearest = line.nearest(location, part);
       if (nearest.distanceKm > withinKm) continue;
       const before = found.get(id);

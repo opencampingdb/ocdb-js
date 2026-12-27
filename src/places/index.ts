@@ -1,9 +1,10 @@
 export { openPlaces, OpenError, CHECK_INTERVAL_MS, DEFAULT_MANIFEST_URL } from "./places.js";
-export type { BundledRelease, FetchLike, NearOptions, NearbyPlace, OpenOptions, Places, ReleaseInfo, UpdateFailure, UpdateResult } from "./places.js";
+export type { AsyncReads, BundledRelease, FetchLike, NearOptions, NearbyPlace, OpenOptions, Places, ReleaseInfo, UpdateFailure, UpdateResult } from "./places.js";
 export { ATTRIBUTION, ATTRIBUTION_LINKS, displayName, kindLabel } from "./display.js";
 export type { DisplayName } from "./display.js";
+export type { Bounds, CountOptions, ListOptions, PlaceCounts, PlaceSummary } from "./filter.js";
 export type { AlongOptions, Point, RoutePlace } from "./route.js";
-export type { FoundPlace, SearchOptions } from "./search.js";
+export type { FoundPlace, SearchCounts, SearchOptions } from "./search.js";
 export { memoryStorage } from "./storage.js";
 export type { ReleaseStorage } from "./storage.js";
 export { SUPPORTED_FORMAT_VERSION } from "./release.js";
@@ -13,3 +14,4 @@ export { KINDS } from "./generated.js";
 export type { Facts, FactSource, Group, Kind, Place } from "./generated.js";
 export { SUPPORTED_LAYOUT_VERSIONS } from "./sqlite.js";
 export type { BundledDatabase, SqlValue, SqliteConnection, SqliteHost } from "./sqlite.js";
+export type { UnknownFilter, Where, YesNoFact } from "./where.js";

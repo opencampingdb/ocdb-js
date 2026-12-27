@@ -31,7 +31,7 @@ npm 10 cannot make `package-lock.json` here (it stops with `Cannot read properti
 ### Places
 
 - Two backends sit behind the same `openPlaces` and `Places`: NDJSON (`places.ts`, for Node and browsers) and SQLite (`sqlite.ts`, for iOS and Android). The SQLite backend reaches the platform only through `SqliteHost`: `expo-sqlite-host.ts` on phones, `test/places/sqlite-helpers.ts` over `node:sqlite` in tests. A change to what `Places` answers goes in both, and `test/places/sqlite.test.ts` checks they answer alike.
-- `test/places/fixtures/search.json` and `along.json` are the same files in the Swift and Kotlin repositories: change one and change the others.
+- `test/places/fixtures/search.json`, `along.json` and `where.json` are the same files in the Swift and Kotlin repositories: change one and change the others.
 - The database's tables, layouts and changeset rules are the data repository's (`pipeline/database.py`, `docs/connecting/sqlite-and-changesets.md`). Add a layout to `SUPPORTED_LAYOUT_VERSIONS` only once the queries read it, and keep the updater's choices (path, fallback to the whole database, `older_release`, remembered failures, files only from the release downloads of the manifest's database) in step with `createReleaseUpdater` in `src/feedback/release.ts`.
 - Check every file against the manifest's `bytes` and `sha256` before using it. Never open a release whose `format_version` is newer than `SUPPORTED_FORMAT_VERSION`, and never let a failed update or an older release replace the last good copy.
 - Ignore fields, facts and manifest entries the package does not know, and keep them on the records.

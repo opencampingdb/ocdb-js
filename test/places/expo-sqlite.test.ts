@@ -132,6 +132,17 @@ describe("the Expo SQLite host", () => {
     }
   });
 
+  it("reads for promises off the JavaScript thread", async () => {
+    const { fs } = fakeFiles();
+    const calls: unknown[] = [];
+    const db = { getAllAsync: async (...call: unknown[]) => (calls.push(call), [{ id: "a" }]), closeAsync: async () => {} };
+    const host = createExpoSqliteHost(fs, { openDatabaseAsync: async () => db } as unknown as ExpoSqliteModule, null, { gunzip: TestGunzip });
+    await host.write("ocdb-a.db", new Uint8Array([1]));
+    const conn = await host.open("ocdb-a.db");
+    assert.deepEqual(await conn.allAsync!("SELECT ?", [1]), [{ id: "a" }]);
+    assert.deepEqual(calls, [["SELECT ?", [1]]]);
+  });
+
   it("lists and removes files in its own folder, with a database's journal", async () => {
     const { fs, files } = fakeFiles();
     const host = createExpoSqliteHost(fs, noSqlite, null, { gunzip: TestGunzip, folder: "data" });

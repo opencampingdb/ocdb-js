@@ -87,15 +87,19 @@ Every file is checked against the manifest's `bytes` and `sha256` before it is u
 | `lastUpdate` | The result of the last finished check, including the download `openPlaces` waited for and the check it started, or `null` before one finishes. |
 | `get(id)` | The place with this id. A merged id leads to the place it was merged into. `undefined` when the id was removed. |
 | `resolveId(id)` | The id a stored id points at now (itself, or the place it was merged into), or `undefined`. Use it to move a saved favourite or note. |
-| `near(lat, lon, { radiusKm, kinds, groups, limit, includeClosed }?)` | Places within `radiusKm` (default 25) of a point, nearest first, as `{ place, distanceKm }`, at most `limit` (default 50). |
-| `search(text, { near, kinds, groups, limit, includeClosed }?)` | Places by name, best match first, as `{ place, distanceKm? }`, at most `limit` (default 20). See [Searching by name](#searching-by-name). |
-| `along(route, { withinKm, fromKm, kinds, groups, limit, includeClosed }?)` | Places near a route, in the order the route passes them, as `{ place, distanceKm, alongKm }`, at most `limit` (default 100). See [Places along a route](#places-along-a-route). |
+| `near(lat, lon, { radiusKm, kinds, groups, where, limit, includeClosed }?)` | Places within `radiusKm` (default 25) of a point, nearest first, as `{ place, distanceKm }`, at most `limit` (default 50). |
+| `search(text, { near, bounds, kinds, groups, where, limit, includeClosed }?)` | Places by name, best match first, as `{ place, distanceKm? }`, at most `limit` (default 20). See [Searching by name](#searching-by-name). |
+| `countSearch(text, options?)` | `{ total, hidden }`: how many places a search with these options matches, and how many more in `bounds` match the text but are left out by `kinds`, `groups` or `where`. |
+| `along(route, { withinKm, fromKm, kinds, groups, where, limit, includeClosed }?)` | Places near a route, in the order the route passes them, as `{ place, distanceKm, alongKm }`, at most `limit` (default 100). See [Places along a route](#places-along-a-route). |
+| `list({ bounds, kinds, groups, where, includeClosed }?)` | Every place the options let through, in brief, for a map or a list. See [Maps and counts](#maps-and-counts). |
+| `count({ bounds, kinds, groups, where, facts, includeClosed }?)` | How many places the options let through, by kind and by fact, and how many more only do not say. See [Maps and counts](#maps-and-counts). |
+| `async` | `get`, `near`, `along`, `search`, `countSearch`, `list` and `count`, answered through promises. See [Reads through promises](#reads-through-promises). |
 | `displayName(place)` | `{ text, from }`: the place's name (`from: "name"`), else its Label (`"label"`), else its kind's label (`"kind"`). |
 | `all()` | Every place, closed ones too. |
 | `size`, `dataVersion`, `info` | The open release: its `data_version`, format, release tag, when it was made and where the copy came from (`download`, `storage` or `bundled`). |
 | `attribution` | The attribution line. |
 
-`near`, `search` and `along` leave out places whose `status` is `closed`. Pass `includeClosed: true` to have them too, for example to let someone report that one has opened again. `get(id)` always answers them, so a saved favourite that has closed still opens: check its `status`. Places that are `reported_closed` or `temporarily_closed` are never left out: show a warning with them. Before 0.3.0 the three calls answered closed places as well.
+`near`, `search`, `countSearch`, `along`, `list` and `count` leave out places whose `status` is `closed`. Pass `includeClosed: true` to have them too, for example to let someone report that one has opened again. `get(id)` always answers them, so a saved favourite that has closed still opens: check its `status`. Places that are `reported_closed` or `temporarily_closed` are never left out: show a warning with them. Before 0.3.0 `near`, `search` and `along` answered closed places as well.
 
 About half of all places have no name. A place to stay without one may have a Label, a description such as "Campground by Black Bobs Creek". Show a Label as a description, never as the place's name, and never send it back in a report as a name.
 
@@ -125,6 +129,60 @@ const ahead = places.along(route, { withinKm: 5, groups: ["overnight"], limit: 2
 - `fromKm` leaves out the route before it, for how far the person has come. A place beside that point is then nearest to the point itself. To show more places, raise `limit` rather than `fromKm`.
 - A point that is not on the Earth, or a route with none, throws a `RangeError`.
 - The call takes longer the more points the route has and the wider `withinKm` is. In Node, 50,000 points take half a second within 5 km and 5 seconds within 100 km, or under a second with `groups: ["overnight"]`. A phone is slower.
+
+### Filters
+
+```ts
+const stops = places.near(-33.87, 151.21, {
+  radiusKm: 100,
+  groups: ["overnight"],
+  where: { cost: "free", dogs: "allowed", vehicle: "caravan", roads: "2wd" },
+});
+```
+
+`where` narrows `near`, `along`, `search`, `countSearch`, `list` and `count`. Every filter given must hold. Many places do not say everything, and a missing fact means not known, never no. So each filter has a rule for a place that does not say:
+
+| Filter | Lets through | A place that does not say |
+| --- | --- | --- |
+| `cost: "free"` or `"paid"` | `free` takes in payment by donation. | Left out |
+| `dogs: "allowed"` or `"not_allowed"` | `allowed` is yes, on a lead, or seasonal when `month` (1 to 12, default this month) is in the place's months. | Left out, as is a seasonal place whose months are not known |
+| `has: ["toilets", "showers"]` | Places that say yes to every fact named. | Left out |
+| `hasNot: ["crocodiles"]` | Leaves out places that say yes to any fact named. | Kept |
+| `vehicle: "tent"`, `"camper_trailer"`, `"caravan"`, `"motorhome"` or `"big_rig"` | Leaves out places that say they do not take it. One that says nothing about a camper trailer, motorhome or big rig is read by what it says about caravans. | Kept |
+| `roads: "2wd"` | Leaves out places that say they need an AWD or 4WD and, with `vehicle` other than a tent, those that take only off-road caravans. | Kept |
+| `minNights: 2` | Leaves out places whose stay limit is shorter. A limit of 12 to 24 hours is one night. | Kept |
+| `nearWater: { kind, withinM }` | Places measured to be that near a `beach` (bays too), `water` (a named river, creek or lake), a `boat_ramp`, or `any` of these or swimming. | Left out |
+| `states: ["NSW", "ACT"]` | Places in these states and territories. SQLite backend only: see below. | Left out |
+| `ids`, `notIds` | Only, or all but, the places with these ids, such as a person's own list. | |
+| `confirmedOnly: true` | Leaves out places a traveller added, or another source lists, that nobody has found there yet. | Kept |
+
+- `includeUnknown: ["cost", "dogs", "has"]` names the filters that also let in places that do not say. Show then which of them do not.
+- **A place that passes may only not say.** `hasNot`, `vehicle`, `roads` and `minNights` leave out what is known not to fit, no more. Never show a place as suitable or safe because it passed them.
+- `cost`, `dogs`, `has`, `hasNot`, `vehicle`, `roads`, `minNights` and `nearWater` narrow places to stay (the `overnight` group) only. Other places, such as dump points, pass them. Pass `groups: ["overnight"]` to leave those out.
+- `withinM` may be up to 5000, or 300 for `water`: the release measures no further. It measures bays and lakes only to 300 m and rivers to 200 m, so past that `any` and `beach` find only more beaches and boat ramps.
+- With the NDJSON backend, `states` throws an `Error` when the release's `places.ndjson` does not say which state each place is in.
+- A filter this package does not know, or a value that makes no sense, throws a `RangeError`.
+
+### Maps and counts
+
+```ts
+const options = { groups: ["overnight"], where: { cost: "free" } } as const;
+const pins = places.list({ ...options, bounds: { south: -34.2, west: 150.5, north: -33.4, east: 151.4 } });
+const { total, unknown, byKind, byFact } = places.count({ ...options, facts: ["toilets", "showers"] });
+```
+
+- `list` gives `{ id, name, label, kind, group, location, status, standing, entry, statusSource }` for each place, by id, and reads far less than whole records. `displayName` takes one too. Read the rest with `get(id)` when a person opens the place. Without `bounds` it covers the whole release, and there is no limit.
+- Show what a brief place says of itself: `standing: "shown"` is a place nobody has found there yet, `status` may be `reported_closed` or `temporarily_closed`, and `entry` may be `permit` or `private`.
+- `bounds` is in degrees. When `west` is more than `east`, the box crosses longitude 180.
+- `count` gives `total`, as many as `list`; `unknown`, how many more there would be with every filter in `includeUnknown`; `byKind`, without the kinds that have none; and `byFact`, how many of `total` say yes, say no and do not say.
+
+### Reads through promises
+
+```ts
+const pins = await places.async.list({ groups: ["overnight"] });
+```
+
+A read of the whole release takes a while on a phone: `list` and `count` with no `bounds`, and the first `search`. `places.async` has the same reads with the same answers, through promises. With `expoSqliteDatabase()`, SQLite then runs off the JavaScript thread, so the app keeps running meanwhile. Each read answers from the release that was open when it was called, even if an update moves on to another. The NDJSON backend has everything in memory, so its promises only wrap the same work.
 
 ### Storage
 
@@ -205,10 +263,10 @@ const places = await openPlaces({
 - **Native where Expo has it.** Downloads, the SHA-256 check (`File.digest`) and SQLite run natively. Expo has no native gunzip, so `gunzip` (fflate's streaming `Gunzip`) unpacks the database in JavaScript, 256 KB of compressed data at a time between native file reads, so the app keeps running while it works.
 - **Layouts.** The package reads database layout 3 (`SUPPORTED_LAYOUT_VERSIONS`), the layout releases use. A release of any other layout, or of a newer `format_version`, is answered `format_unsupported` and the last good copy stays open. `near` reads the `places (lat, lon)` index and finishes with the exact distance.
 - **Full-text search.** `search` keeps its words in memory and needs no index in the database. For a full-text search index on the device instead, the data repository's SQLite page has a recipe: [Search on the device](https://github.com/opencampingdb/data/blob/main/docs/connecting/sqlite-and-changesets.md#search-on-the-device).
-- `all()` reads and parses every place on its first call, which is slow on a phone. Use `near` and `get`.
+- `all()` reads and parses every place on its first call, which is slow on a phone. Use `near`, `list` and `get`.
 - The folder defaults to `opencampingdb-sqlite` in the document directory, which the system never clears but iOS backs up. Pass `directory: Paths.cache` to keep the database out of backups, at the cost of the system clearing it when space runs low (the next launch then copies the bundled database again). Open one `Places` per folder at a time: opening tidies away files another open left behind.
 
-For another platform or SQLite library, write a `SqliteHost`: a folder of files plus `open`, `applyChangesets`, `copy`, `download`, `check`, `gunzip` and `list`, and `quickCheck` where the library can run a query off the app's own thread. `gunzip` is given the most bytes the file may unpack to, and throws past it. `src/places/expo-sqlite-host.ts` is one, and `test/places/sqlite-helpers.ts` has one over `node:sqlite`.
+For another platform or SQLite library, write a `SqliteHost`: a folder of files plus `open`, `applyChangesets`, `copy`, `download`, `check`, `gunzip` and `list`, and `quickCheck` where the library can run a query off the app's own thread. There, give the connection an `allAsync` too, for `places.async`. `gunzip` is given the most bytes the file may unpack to, and throws past it. `src/places/expo-sqlite-host.ts` is one, and `test/places/sqlite-helpers.ts` has one over `node:sqlite`.
 
 ### In a browser
 

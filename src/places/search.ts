@@ -1,7 +1,9 @@
 import { kindLabel } from "./display.js";
 import type { Group, Kind, Place } from "./generated.js";
+import { inBounds, type Bounds } from "./filter.js";
 import { distanceKm } from "./grid.js";
 import { isPoint, type Point } from "./route.js";
+import type { Where } from "./where.js";
 
 export interface SearchOptions {
   /** Of matches as good as each other, the nearest to this point comes first. Without it they are sorted by name. */
@@ -10,6 +12,10 @@ export interface SearchOptions {
   kinds?: readonly Kind[] | undefined;
   /** Only these groups, such as `overnight` for places to stay. */
   groups?: readonly Group[] | undefined;
+  /** Only places in this box, such as the map on screen. Without it, places anywhere. */
+  bounds?: Bounds | undefined;
+  /** Only places that pass these filters, such as `{ cost: "free" }`. */
+  where?: Where | undefined;
   /** The most places to return, best match first. Defaults to 20. */
   limit?: number | undefined;
   /** Whether to include places whose `status` is `closed`. Defaults to false. */
@@ -21,6 +27,14 @@ export interface FoundPlace {
   place: Place;
   /** How far it is from `near`, when the search was given one. */
   distanceKm?: number;
+}
+
+/** How many places a search matches. */
+export interface SearchCounts {
+  /** How many the options let through: as many as `search` finds with no limit. */
+  total: number;
+  /** How many more places in `bounds` match the text, that `kinds`, `groups` or `where` leave out. */
+  hidden: number;
 }
 
 /** What a place is searched by. Texts that are not strings are passed over. */
@@ -84,14 +98,18 @@ function compare(a: string, b: string): number {
 export class SearchIndex {
   private readonly entries: Entry[] = [];
 
-  constructor(places: Iterable<Searchable>) {
-    const kinds = new Map<string, string>();
+  private readonly kinds = new Map<string, string>();
+
+  /** Adds the words of some places. */
+  add(places: Iterable<Searchable>): this {
+    const { kinds } = this;
     for (const { id, kind, group, lat, lon, ...texts } of places) {
       let kindWords = kinds.get(kind);
       if (kindWords === undefined) kinds.set(kind, (kindWords = fold(kindLabel(kind))));
       const [name, label] = [fold(texts.name), fold(texts.label)];
       this.entries.push({ id, kind, group, lat, lon, name, label, all: name + label + kindWords + fold(texts.suburb) + fold(texts.town) + fold(texts.state) });
     }
+    return this;
   }
 
   /**
@@ -103,7 +121,7 @@ export class SearchIndex {
    * first, or without one, by the words of the name.
    */
   search(text: string, options: SearchOptions): Array<{ id: string; distanceKm?: number }> {
-    const { near } = options;
+    const { near, bounds } = options;
     const folded = fold(text);
     const wanted = [...new Set(folded.split(" ").slice(1))].map((word) => ` ${word}`);
     if (wanted.length === 0) return [];
@@ -113,7 +131,7 @@ export class SearchIndex {
 
     const found: Array<{ rank: number; distance: number; entry: Entry }> = [];
     for (const entry of this.entries) {
-      if ((kinds && !kinds.has(entry.kind)) || (groups && !groups.has(entry.group)) || !isIn(entry.all)) continue;
+      if ((kinds && !kinds.has(entry.kind)) || (groups && !groups.has(entry.group)) || (bounds && !inBounds(bounds, entry.lat, entry.lon)) || !isIn(entry.all)) continue;
       let rank = 4;
       if (isIn(entry.name)) rank = entry.name === folded ? 0 : entry.name.startsWith(folded) ? 1 : 2;
       else if (isIn(entry.label)) rank = 3;

@@ -31,7 +31,7 @@ export function kindLabel(kind: string): string {
 }
 
 /** The place's name, else its Label, else its kind's label. */
-export function displayName(place: Place): DisplayName {
+export function displayName(place: Pick<Place, "kind"> & { name?: string | null; label?: { text: string } | undefined }): DisplayName {
   if (typeof place.name === "string" && place.name.trim() !== "") return { text: place.name, from: "name" };
   const label = place.label;
   if (label && typeof label.text === "string" && label.text.trim() !== "") return { text: label.text, from: "label" };

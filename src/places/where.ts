@@ -1,7 +1,10 @@
 import type { Facts, Place } from "./generated.js";
 
+// Without the index signature, which stands for facts this package does not know.
+type KnownFacts = { [K in keyof Facts as string extends K ? never : number extends K ? never : K]-?: NonNullable<Facts[K]> };
+
 /** The names of the yes or no facts, such as `toilets`. */
-export type YesNoFact = { [K in keyof Facts]-?: NonNullable<Facts[K]> extends boolean ? K : never }[keyof Facts];
+export type YesNoFact = { [K in keyof KnownFacts]: KnownFacts[K] extends boolean ? K : never }[keyof KnownFacts];
 
 /** The filters that leave out a place that does not say, and can let it in: see `Where.includeUnknown`. */
 export type UnknownFilter = "cost" | "dogs" | "has";
@@ -83,13 +86,30 @@ const VEHICLES = {
 } as const;
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
-type Checked = Where & { month: number };
+/** Filters that have been checked, with the lists as sets. */
+export type CheckedWhere = Omit<Where, "month" | "states" | "ids" | "notIds"> & {
+  month: number;
+  states?: ReadonlySet<string> | undefined;
+  ids?: ReadonlySet<string> | undefined;
+  notIds?: ReadonlySet<string> | undefined;
+};
+
+const NAMES: { [K in keyof Where]-?: true } = {
+  cost: true, dogs: true, month: true, has: true, hasNot: true, vehicle: true, roads: true, minNights: true,
+  nearWater: true, states: true, ids: true, notIds: true, confirmedOnly: true, includeUnknown: true,
+};
 
 /** Checks the filters, as a misspelt one that did nothing would show the wrong places. `call` names the call in the error. */
-export function checkWhere(where: Where, call: string): Checked {
+export function checkWhere(options: Where | undefined, call: string): CheckedWhere {
+  const where = options ?? {};
   const bad = (what: string): never => {
     throw new RangeError(`${call}: where.${what}`);
   };
+  for (const name of Object.keys(where)) if (!Object.hasOwn(NAMES, name)) bad(`${name} is not a filter`);
+  for (const name of ["has", "hasNot", "states", "ids", "notIds", "includeUnknown"] as const) {
+    if (where[name] !== undefined && !Array.isArray(where[name])) bad(`${name} must be an array`);
+  }
+  const setOf = (items: readonly string[] | undefined) => (items ? new Set(items) : undefined);
   const oneOf = (name: keyof Where, values: readonly string[]) => {
     const value = where[name];
     if (value !== undefined && !values.includes(value as string)) bad(`${name} must be one of ${values.join(", ")}`);
@@ -112,7 +132,7 @@ export function checkWhere(where: Where, call: string): Checked {
     const most = kind === "water" ? 300 : 5000;
     if (typeof withinM !== "number" || !(withinM >= 0 && withinM <= most)) bad(`nearWater.withinM must be from 0 to ${most} for ${kind}, as far as the release measures`);
   }
-  return { ...where, month };
+  return { ...where, month, states: setOf(where.states), ids: setOf(where.ids), notIds: setOf(where.notIds) };
 }
 
 /** The months a seasonal place takes dogs, as whether it does in `month`, or undefined when they cannot be read. */
@@ -135,10 +155,11 @@ function nights(text: unknown): number | undefined {
   return unit === "w" ? n * 7 : n;
 }
 
-/** Whether a place passes the filters, but for `states`, which its record does not hold. */
-export function matchesWhere(place: Pick<Place, "id" | "group" | "facts"> & { standing?: string | undefined }, where: Checked): boolean {
-  if (where.ids && !where.ids.includes(place.id)) return false;
-  if (where.notIds?.includes(place.id)) return false;
+/** Whether a place passes the filters. */
+export function matchesWhere(place: Pick<Place, "id" | "group" | "facts"> & { standing?: string | undefined; state?: unknown }, where: CheckedWhere): boolean {
+  if (where.ids && !where.ids.has(place.id)) return false;
+  if (where.notIds?.has(place.id)) return false;
+  if (where.states && !where.states.has(place.state as string)) return false;
   if (where.confirmedOnly && (place.standing ?? "confirmed") !== "confirmed") return false;
   if (place.group !== "overnight") return true;
 
@@ -183,14 +204,14 @@ function isNearWater(facts: Record<string, unknown>, { kind, withinM }: NonNulla
   return facts.swimming === true || beach() || water() || ramp();
 }
 
-/** The filters as conditions on the database's `places` table, with the values for their `?`. They answer as `matchesWhere` does, and `states` too. */
-export function whereSql(where: Checked): { conditions: string[]; values: string[] } {
+/** The filters as conditions on the database's `places` table, with the values for their `?`. They answer as `matchesWhere` does. */
+export function whereSql(where: CheckedWhere): { conditions: string[]; values: string[] } {
   const conditions: string[] = [];
   const values: string[] = [];
   // One JSON value however many ids there are: SQLite takes only so many `?`.
-  const list = (column: string, items: readonly string[], not = "") => {
+  const list = (column: string, items: ReadonlySet<string>, not = "") => {
     conditions.push(`${column} ${not}IN (SELECT value FROM json_each(?))`);
-    values.push(JSON.stringify(items));
+    values.push(JSON.stringify([...items]));
   };
   if (where.ids) list("id", where.ids);
   if (where.notIds) list("id", where.notIds, "NOT ");
@@ -198,15 +219,17 @@ export function whereSql(where: Checked): { conditions: string[]; values: string
   if (where.confirmedOnly) conditions.push("coalesce(standing, 'confirmed') = 'confirmed'");
 
   const stays = staySql(where);
-  if (stays.length) conditions.push(`("group" <> 'overnight' OR (${stays.join(" AND ")}))`);
+  if (stays.length) conditions.push(`("group" <> 'overnight' OR ${ifJson(stays.join(" AND "))})`);
   return { conditions, values };
 }
 
+/** An expression over a place's record, or another for a record that is not JSON, which no release should hold and which would stop the query. */
+export const ifJson = (expression: string, otherwise = "0") => `CASE WHEN CASE typeof(record) WHEN 'text' THEN json_valid(record) ELSE 0 END THEN (${expression}) ELSE ${otherwise} END`;
 const factSql = (path: string) => `json_extract(record, '$.facts.${path}')`;
-const typeSql = (fact: string) => `json_type(record, '$.facts.${fact}')`;
+export const typeSql = (fact: string) => `json_type(record, '$.facts.${fact}')`;
 const listSql = (items: readonly string[]) => items.map((item) => `'${item}'`).join(", ");
 
-function staySql(where: Checked): string[] {
+function staySql(where: CheckedWhere): string[] {
   const out: string[] = [];
   /** A condition that is NULL when the place does not say. */
   const add = (answer: string, filter: UnknownFilter) => out.push(`coalesce(${answer}, ${where.includeUnknown?.includes(filter) ? 1 : 0})`);
