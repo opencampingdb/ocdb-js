@@ -156,9 +156,12 @@ export function countPlaces(places: Iterable<Place>, filter: Filter, facts: read
 /** A query for `countsOf`, of the places a condition holds for. */
 export function countSql(facts: readonly string[], condition: string): string {
   if (!facts.length) return `SELECT kind, count(*) AS n FROM places WHERE ${condition} GROUP BY kind`;
-  const answers = facts.flatMap((fact, i) => [`sum(${typeSql(fact)} IS 'true') AS yes${i}`, `sum(${typeSql(fact)} IS 'false') AS no${i}`]);
-  // The offset keeps SQLite from checking each record again for each fact.
-  return `SELECT kind, count(*) AS n, ${answers.join(", ")} FROM (SELECT kind, ${ifJson("record", "NULL")} AS record FROM places WHERE ${condition} LIMIT -1 OFFSET 0) GROUP BY kind`;
+  const types = facts.map((fact, i) => `${typeSql(fact)} AS type${i}`);
+  const answers = facts.map((_, i) => `sum(type${i} IS 'true') AS yes${i}, sum(type${i} IS 'false') AS no${i}`);
+  // The first offset keeps SQLite from checking each record again for each fact, and the second from sorting whole records by kind.
+  return `SELECT kind, count(*) AS n, ${answers.join(", ")} FROM (
+    SELECT kind, ${types.join(", ")} FROM (SELECT kind, ${ifJson("record", "NULL")} AS record FROM places WHERE ${condition} LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0
+  ) GROUP BY kind`;
 }
 
 /** Adds up the rows of a query from `countSql`. `lenient` is how many places `withUnknown` lets through, if it was asked. */
