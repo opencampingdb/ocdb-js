@@ -910,6 +910,22 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   /** Whether the run under way found the disk full. */
   let ranOutOfRoom = false;
 
+  /** Swaps in the release that waits. */
+  function swapIn(): boolean {
+    const [previous, next] = [shown, current];
+    if (!next || !previous || next === previous) return false;
+    shown = next;
+    void (async () => {
+      await letGo(previous);
+      // Kept while the pointer names it, as it does when the newer one could not be stored.
+      const isNamed = unstored && !(await isUnnamed(previous.file));
+      // Asked again, as a check may have stored the newer one meanwhile.
+      if (isNamed && unstored) replaced.add(previous.file);
+      else await removeQuietly(previous.file);
+    })();
+    return true;
+  }
+
   /**
    * Fetches the manifest and, when it names a release newer than the open
    * one, or the open one in another layout, moves to that release: by
@@ -918,12 +934,15 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   async function runUpdate({ signal, knownDataVersion }: UpdateOptions = {}): Promise<UpdateResult> {
     let fetched = false;
     ranOutOfRoom = false;
+    // A sound copy is here already, so the app need not wait for another to have one it can read.
+    const isMended = shown?.damaged === true && swapIn();
     try {
       let result: UpdateResult;
       if (current && !current.damaged && knownDataVersion === current.release.data_version) {
         await storeAgain(current);
         result = { status: "up_to_date", dataVersion: current.release.data_version };
       } else result = await checkOnce(() => (fetched = true), signal);
+      if (isMended && result.status === "up_to_date") result = { ...result, status: "updated", stored: !unstored };
       // What the check answers is of the newest copy. The app reads another while that one waits.
       if (shown && shown !== current) result = asWaiting({ ...result, dataVersion: shown.release.data_version }, current?.release.data_version);
       lastUpdate = result;
@@ -1206,20 +1225,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
     get waitingVersion() {
       return current && current !== shown ? current.release.data_version : null;
     },
-    swapIn() {
-      const [previous, next] = [shown, current];
-      if (!next || !previous || next === previous) return false;
-      shown = next;
-      void (async () => {
-        await letGo(previous);
-        // Kept while the pointer names it, as it does when the newer one could not be stored.
-        const isNamed = unstored && !(await isUnnamed(previous.file));
-        // Asked again, as a check may have stored the newer one meanwhile.
-        if (isNamed && unstored) replaced.add(previous.file);
-        else await removeQuietly(previous.file);
-      })();
-      return true;
-    },
+    swapIn,
     setOwn(next) {
       own = checkOwn(next);
     },

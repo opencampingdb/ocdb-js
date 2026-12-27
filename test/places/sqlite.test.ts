@@ -834,11 +834,20 @@ describe("the SQLite backend", () => {
     assert.ok(!readdirSync(online.folder).includes("damaged.txt"));
   });
 
-  it("swaps in at once what replaces a damaged copy, though updates are held", async () => {
+  it("swaps in the release that waits once the open one is found damaged", async () => {
     const { server, folder, launch, many } = await damagedCopy();
     const places = await launch({ hold: true });
     publish(server, makeSqliteRelease({ layout, n: 2, places: many }));
     assert.equal((await places.update()).status, "ready");
+    assert.throws(() => places.all());
+    assert.deepEqual(await places.update(), { status: "updated", dataVersion: dataVersion(2), stored: true });
+    assert.equal(places.all().length, 400);
+    assert.equal((await places.update()).status, "up_to_date");
+  });
+
+  it("swaps in the replacement of a damaged copy at once, though updates are held", async () => {
+    const { server, folder, launch, many } = await damagedCopy();
+    const places = await launch({ hold: true });
     assert.throws(() => places.all());
     publish(server, makeSqliteRelease({ layout, n: 3, places: many }));
     assert.deepEqual(await places.update(), { status: "updated", dataVersion: dataVersion(3), stored: true });
