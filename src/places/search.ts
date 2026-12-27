@@ -51,6 +51,11 @@ export interface Searchable {
   state: unknown;
 }
 
+/** What a place held in memory is searched by. */
+export function searchable({ id, kind, group, location, name, label, facts }: Place): Searchable {
+  return { id, kind, group, lat: location.lat, lon: location.lon, name, label: label?.text, suburb: facts?.address?.suburb, town: facts?.locality?.name, state: facts?.address?.state };
+}
+
 /** One place's words, each with a space before it: its name's, its Label's, then its kind's label, suburb, nearest town and state. */
 interface Entry {
   id: string;
@@ -118,9 +123,10 @@ export class SearchIndex {
    * Each word must start a word of the place. The order is: the whole name, a
    * name that starts with the text, a name with every word, a Label with
    * every word, then the rest. Within each, the nearest to `near` comes
-   * first, or without one, by the words of the name.
+   * first, or without one, by the words of the name. `over` is another index
+   * to search with this one, and the places of this one to leave out.
    */
-  search(text: string, options: SearchOptions): Array<{ id: string; distanceKm?: number }> {
+  search(text: string, options: SearchOptions, over?: { replaced: ReadonlySet<string>; words: SearchIndex }): Array<{ id: string; distanceKm?: number }> {
     const { near, bounds } = options;
     const folded = fold(text);
     const wanted = [...new Set(folded.split(" ").slice(1))].map((word) => ` ${word}`);
@@ -130,13 +136,15 @@ export class SearchIndex {
     const isIn = (words: string) => wanted.every((word) => words.includes(word));
 
     const found: Array<{ rank: number; distance: number; entry: Entry }> = [];
-    for (const entry of this.entries) {
-      if ((kinds && !kinds.has(entry.kind)) || (groups && !groups.has(entry.group)) || (bounds && !inBounds(bounds, entry.lat, entry.lon)) || !isIn(entry.all)) continue;
+    const consider = (entry: Entry) => {
+      if ((kinds && !kinds.has(entry.kind)) || (groups && !groups.has(entry.group)) || (bounds && !inBounds(bounds, entry.lat, entry.lon)) || !isIn(entry.all)) return;
       let rank = 4;
       if (isIn(entry.name)) rank = entry.name === folded ? 0 : entry.name.startsWith(folded) ? 1 : 2;
       else if (isIn(entry.label)) rank = 3;
       found.push({ rank, distance: near ? distanceKm(near.lat, near.lon, entry.lat, entry.lon) : 0, entry });
-    }
+    };
+    for (const entry of this.entries) if (!over?.replaced.has(entry.id)) consider(entry);
+    over?.words.entries.forEach(consider);
     found.sort((a, b) => a.rank - b.rank || a.distance - b.distance || compare(a.entry.all, b.entry.all) || (a.entry.id < b.entry.id ? -1 : 1));
     return found.map(({ entry, distance }) => (near ? { id: entry.id, distanceKm: distance } : { id: entry.id }));
   }
