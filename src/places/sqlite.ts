@@ -2,11 +2,14 @@ import type { Group, Kind, Place } from "./generated.js";
 import { ATTRIBUTION, displayName as displayNameOf } from "./display.js";
 import {
   SUMMARY_COLUMNS,
+  addCounts,
   checkFacts,
   checkFilter,
+  countPlaces,
   countSql,
   countsOf,
   filterSql,
+  summary,
   summaryOf,
   withUnknown,
   type CountOptions,
@@ -15,9 +18,11 @@ import {
   type PlaceCounts,
   type PlaceSummary,
 } from "./filter.js";
-import { EARTH_RADIUS_KM, distanceKm } from "./grid.js";
+import { EARTH_RADIUS_KM, Grid, distanceKm } from "./grid.js";
+import { Laid, checkOwn, touchedIds, within, type CheckedOwn } from "./own.js";
 import {
   OpenError,
+  asWaiting,
   isCheckDue,
   markChecked,
   nearArgs,
@@ -29,6 +34,7 @@ import {
   type Places,
   type ReleaseInfo,
   type UpdateFailure,
+  type UpdateOptions,
   type UpdateResult,
 } from "./places.js";
 import { alongRoute, type AlongOptions, type Point, type RoutePlace } from "./route.js";
@@ -299,6 +305,8 @@ interface Open {
   search?: SearchIndex;
   /** The words being read for `search`. */
   indexing?: Promise<SearchIndex>;
+  /** The app's own data over this release, once a read has needed it. */
+  laid?: Laid;
   /** The reads through promises that are not done yet. The connection closes only after them. */
   reading: Set<Promise<unknown>>;
 }
@@ -357,8 +365,8 @@ function parse(record: unknown): Place {
 /** The most places one query reads the records of. */
 const RECORDS = 1000;
 
-/** The first `limit` of the places found that pass the filter. One whose record cannot be read, which no release should hold, is passed over. */
-function* readable<T extends { id: string }>(found: readonly T[], limit: number, filter: Filter): Read<Array<Omit<T, "id"> & { place: Place }>> {
+/** The first `limit` of the places found that pass the filter, those of own data being known to. One whose record cannot be read, which no release should hold, is passed over. */
+function* readable<T extends { id: string }>(found: readonly T[], limit: number, filter: Filter, own: Laid): Read<Array<Omit<T, "id"> & { place: Place }>> {
   const { sql, values } = filterSql(filter);
   const out: Array<Omit<T, "id"> & { place: Place }> = [];
   // More at a time where few pass, so a filter that leaves out most places takes few queries.
@@ -368,9 +376,9 @@ function* readable<T extends { id: string }>(found: readonly T[], limit: number,
     const records = new Map(rows.map((row) => [row.id, row.record]));
     for (const { id, ...rest } of some) {
       if (out.length >= limit) break;
-      let place: Place | null;
+      let place = own.places.get(id);
       try {
-        place = parse(records.get(id));
+        place ??= parse(records.get(id));
       } catch {
         continue;
       }
@@ -404,58 +412,112 @@ function* indexed(): Read<SearchIndex> {
   }
 }
 
+/** The app's own data over the release, reading what it touches the first time. */
+function* layOver(o: Open, own: CheckedOwn): Read<Laid> {
+  if (o.laid?.own === own) return o.laid;
+  const places = new Map<string, { place: Place | null; state: unknown }>();
+  const merged = new Map<string, string>();
+  const ids = touchedIds(own);
+  if (ids.length > 0) {
+    const asked = JSON.stringify(ids);
+    const found = yield { sql: `SELECT m.id AS id, m.merged_into AS into_id FROM merged m JOIN places p ON p.id = m.merged_into WHERE m.id IN (SELECT value FROM json_each(?))`, values: [asked] };
+    for (const row of found) if (typeof row.id === "string" && typeof row.into_id === "string") merged.set(row.id, row.into_id);
+    for (const row of yield { sql: `SELECT id, state, record FROM places WHERE id IN (SELECT value FROM json_each(?))`, values: [JSON.stringify([...ids, ...merged.values()])] }) {
+      let place: Place | null = null;
+      try {
+        place = parse(row.record);
+      } catch {
+        // Such a record is left as it is.
+      }
+      if (typeof row.id === "string") places.set(row.id, { place, state: row.state });
+    }
+  }
+  return (o.laid = new Laid(own, { places, merged }));
+}
+
+/** Gives own data to a read, once the read has checked and copied its options. */
+type Own = () => Read<Laid>;
+
+/** A condition that leaves out the places own data replaces. */
+function without({ sql, values }: { sql: string; values: SqlValue[] }, { replaced }: Laid): { sql: string; values: SqlValue[] } {
+  return replaced.size === 0 ? { sql, values } : { sql: `id NOT IN (SELECT value FROM json_each(?)) AND ${sql}`, values: [JSON.stringify([...replaced]), ...values] };
+}
+
 /** The reads of `Places`, over one release. */
 const reads = {
-  *get(id: string): Read<Place | undefined> {
+  *get(own: Own, id: string): Read<Place | undefined> {
+    const laid = yield* own();
+    const said = laid.find(laid.follow(id));
+    if (said !== undefined) return said ?? undefined;
+    const place = yield* reads.released(own, id);
+    // A merged id leads to a place own data may change or hide.
+    const now = place && laid.find(place.id);
+    return now === undefined ? place : (now ?? undefined);
+  },
+  *released(own: Own, id: string): Read<Place | undefined> {
+    const now = (yield* own()).follow(id);
     const [row] = yield {
       sql: `SELECT record FROM places WHERE id = coalesce((SELECT id FROM places WHERE id = ?), (SELECT merged_into FROM merged WHERE id = ?))`,
-      values: [id, id],
+      values: [now, now],
     };
     return row ? parse(row.record) : undefined;
   },
-  *near(lat: number, lon: number, options: NearOptions = {}): Read<NearbyPlace[]> {
+  *near(own: Own, lat: number, lon: number, options: NearOptions = {}): Read<NearbyPlace[]> {
     const { radiusKm, limit } = nearArgs(lat, lon, options);
     const filter = checkFilter(options, "near");
     if (limit === 0 || filter.kinds?.size === 0 || filter.groups?.size === 0) return [];
+    const laid = yield* own();
     const found: Array<{ id: string; distanceKm: number }> = [];
-    for (const { id, location } of yield* locate({ lat, lon }, radiusKm, filter)) {
+    const located = (yield* locate({ lat, lon }, radiusKm, filter)).filter(({ id }) => !laid.replaced.has(id));
+    for (const { id, location } of [...located, ...laid.passing(filter)]) {
       const d = distanceKm(lat, lon, location.lat, location.lon);
       if (d <= radiusKm) found.push({ id, distanceKm: d });
     }
     // Sorted on ids and distances alone, so few records are read beyond those of the places returned.
     found.sort((a, b) => a.distanceKm - b.distanceKm || (a.id < b.id ? -1 : 1));
     // Two boxes never overlap, but a place on longitude 180 can be read from both, and then comes twice in a row.
-    return yield* readable(found.filter((hit, i) => hit.id !== found[i - 1]?.id), limit, filter);
+    return yield* readable(found.filter((hit, i) => hit.id !== found[i - 1]?.id), limit, filter, laid);
   },
-  *along(route: readonly Point[], options: AlongOptions = {}): Read<RoutePlace[]> {
+  *along(own: Own, route: readonly Point[], options: AlongOptions = {}): Read<RoutePlace[]> {
     const filter = checkFilter(options, "along");
     const reading = alongRoute(route, options);
     let step = reading.next();
-    while (!step.done) step = reading.next(yield* locate(step.value.centre, step.value.radiusKm, filter));
-    return yield* readable(step.value.found, step.value.limit, filter);
+    const laid = yield* own();
+    const passing = new Grid(laid.passing(filter));
+    while (!step.done) {
+      const { centre, radiusKm } = step.value;
+      const located = (yield* locate(centre, radiusKm, filter)).filter(({ id }) => !laid.replaced.has(id));
+      step = reading.next([...located, ...within(passing, centre, radiusKm)]);
+    }
+    return yield* readable(step.value.found, step.value.limit, filter, laid);
   },
-  *list(options: ListOptions = {}): Read<PlaceSummary[]> {
-    const { sql, values } = filterSql(checkFilter(options, "list"));
-    return (yield { sql: `SELECT ${SUMMARY_COLUMNS} FROM places WHERE ${sql} ORDER BY id`, values }).map(summaryOf);
+  *list(own: Own, options: ListOptions = {}): Read<PlaceSummary[]> {
+    const filter = checkFilter(options, "list");
+    const laid = yield* own();
+    const { sql, values } = without(filterSql(filter), laid);
+    const found = (yield { sql: `SELECT ${SUMMARY_COLUMNS} FROM places WHERE ${sql} ORDER BY id`, values }).map(summaryOf);
+    const passing = laid.passing(filter);
+    return passing.length === 0 ? found : [...found, ...passing.map(summary)].sort((a, b) => (a.id < b.id ? -1 : 1));
   },
-  *count(options: CountOptions = {}): Read<PlaceCounts> {
+  *count(own: Own, options: CountOptions = {}): Read<PlaceCounts> {
     const facts = checkFacts(options.facts);
     const filter = checkFilter(options, "count");
-    const { sql, values } = filterSql(filter);
+    const laid = yield* own();
+    const { sql, values } = without(filterSql(filter), laid);
     const rows = yield { sql: countSql(facts, sql), values };
     const lenient = withUnknown(filter);
-    return countsOf(rows, facts, lenient && (yield* howMany(lenient)));
+    return addCounts(countsOf(rows, facts, lenient && (yield* howMany(lenient, laid))), countPlaces(laid.all, filter, facts));
   },
 };
 
-/** How many places pass the filter, of those with `ids` when given. */
-function* howMany(filter: Filter, ids?: readonly string[]): Read<number> {
-  const { sql, values } = filterSql(filter);
+/** How many places of the release that own data leaves as they are pass the filter, of those with `ids` when given. */
+function* howMany(filter: Filter, laid: Laid, ids?: readonly string[]): Read<number> {
+  const { sql, values } = without(filterSql(filter), laid);
   const [row] = yield { sql: `SELECT count(*) AS n FROM places WHERE ${ids ? "id IN (SELECT value FROM json_each(?)) AND " : ""}${sql}`, values: ids ? [JSON.stringify(ids), ...values] : values };
   return Number(row?.n ?? 0);
 }
 
-type Search<T> = (index: SearchIndex) => Read<T>;
+type Search<T> = (index: SearchIndex, own: Own) => Read<T>;
 
 /** The reads that look through the words of a release. The options are checked first, as reading the words takes a while. */
 const searches = {
@@ -467,15 +529,26 @@ const searches = {
     const { kinds, groups, bounds } = filter;
     // A copy, as the app may change its own while the words are read.
     const wanted = { near: options.near && { ...options.near }, bounds, kinds: kinds ? ([...kinds] as Kind[]) : undefined, groups: groups ? ([...groups] as Group[]) : undefined };
-    return (index) => readable(index.search(text, wanted), limit, filter);
+    return function* (index, own) {
+      const laid = yield* own();
+      const passing = new Set(laid.passing(filter).map(({ id }) => id));
+      const found = index.search(text, wanted, laid).filter(({ id }) => passing.has(id) || !laid.places.has(id));
+      return yield* readable(found, limit, filter, laid);
+    };
   },
   countSearch(text: string, options: SearchOptions = {}): Search<SearchCounts> {
     const filter = checkFilter(options, "countSearch");
-    return function* (index) {
-      const ids = index.search(text, { bounds: filter.bounds }).map(({ id }) => id);
+    const everything = checkFilter({ includeClosed: filter.includeClosed }, "countSearch");
+    return function* (index, own) {
+      const laid = yield* own();
+      const ids = index.search(text, { bounds: filter.bounds }, laid).map(({ id }) => id);
       if (ids.length === 0) return { total: 0, hidden: 0 };
-      const total = yield* howMany(filter, ids);
-      return { total, hidden: (yield* howMany(checkFilter({ includeClosed: filter.includeClosed }, "countSearch"), ids)) - total };
+      const found = new Set(ids);
+      const count = function* (one: Filter): Read<number> {
+        return (yield* howMany(one, laid, ids)) + laid.passing(one).filter(({ id }) => found.has(id)).length;
+      };
+      const total = yield* count(filter);
+      return { total, hidden: (yield* count(everything)) - total };
     };
   },
 };
@@ -516,7 +589,7 @@ function stopIfAborted(signal?: AbortSignal) {
 }
 
 /** openPlaces with a SQLite host: see `OpenOptions.sqlite`. */
-export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, net: Network): Promise<Places> {
+export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, net: Network, own: CheckedOwn): Promise<Places> {
   /**
    * Opens a database file and reads its release row. Throws a ReleaseError
    * when the row is missing or of a format or layout this package does not
@@ -548,7 +621,11 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   /** Remembers that a read found the open file damaged, so that this run's next check, and the next launch, replace it. */
   function noteDamage(o: Open) {
     o.damaged = true;
-    if (o === current) void damaged.read().then((noted) => (noted === o.file + TRIED ? undefined : damaged.write(o.file)));
+    void (async () => {
+      // One a newer copy waits to take over from matters only while the next launch would open it.
+      if (o !== current && (await isUnnamed(o.file))) return;
+      if ((await damaged.read()) !== o.file + TRIED) await damaged.write(o.file);
+    })();
   }
 
   /** Whether a database's pages all hold together. */
@@ -596,10 +673,10 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   const writePointer = (file: string, release: ReleaseRow) =>
     host.write(POINTER_KEY, encodeText(JSON.stringify({ file, data_version: release.data_version, generated: release.generated })));
 
-  // Whether the pointer to the open copy could not be written, and the file it then still
-  // names: the next check that finds the open copy the latest writes it again.
+  // Whether the pointer to the newest copy could not be written, and the files it may then still
+  // name: the next check that finds that copy the latest writes it again.
   let unstored = false;
-  let replaced: string | null = null;
+  let replaced = new Set<string>();
   // Whether the pointer could not be read when opening, so a stored copy may be there unseen.
   let unread = false;
 
@@ -613,8 +690,14 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
     }
     unstored = false;
     unread = false;
-    if (replaced !== null) await removeQuietly(replaced);
-    replaced = null;
+    await removeReplaced();
+  }
+
+  /** Removes the files that newer copies took over from, once the pointer names the newest. */
+  async function removeReplaced() {
+    const files = replaced;
+    replaced = new Set();
+    for (const file of files) await removeQuietly(file);
   }
 
   /** Whether the pointer certainly does not name `file`. */
@@ -728,7 +811,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
         } catch {
           // Opened all the same; a later check names it, or the next launch copies it again.
           unstored = true;
-          replaced = open?.file ?? null;
+          if (open) replaced.add(open.file);
         }
         if (open) await open.conn.close().catch(() => {});
         open = copy;
@@ -827,21 +910,46 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   /** Whether the run under way found the disk full. */
   let ranOutOfRoom = false;
 
+  /** Swaps in the release that waits. */
+  function swapIn(): boolean {
+    const [previous, next] = [shown, current];
+    if (!next || !previous || next === previous) return false;
+    shown = next;
+    void (async () => {
+      await letGo(previous);
+      // Kept while the pointer names it, as it does when the newer one could not be stored.
+      const isNamed = unstored && !(await isUnnamed(previous.file));
+      // Asked again, as a check may have stored the newer one meanwhile.
+      if (isNamed && unstored) replaced.add(previous.file);
+      else await removeQuietly(previous.file);
+    })();
+    return true;
+  }
+
   /**
    * Fetches the manifest and, when it names a release newer than the open
    * one, or the open one in another layout, moves to that release: by
    * changesets when there is a path, else by the whole database. Never throws.
    */
-  async function runUpdate(signal?: AbortSignal): Promise<UpdateResult> {
+  async function runUpdate({ signal, knownDataVersion }: UpdateOptions = {}): Promise<UpdateResult> {
     let fetched = false;
     ranOutOfRoom = false;
+    // A sound copy is here already, so the app need not wait for another to have one it can read.
+    const isMended = shown?.damaged === true && swapIn();
     try {
-      const result = await checkOnce(() => (fetched = true), signal);
+      let result: UpdateResult;
+      if (current && !current.damaged && knownDataVersion === current.release.data_version) {
+        await storeAgain(current);
+        result = { status: "up_to_date", dataVersion: current.release.data_version };
+      } else result = await checkOnce(() => (fetched = true), signal);
+      if (isMended && result.status === "up_to_date") result = { ...result, status: "updated", stored: !unstored };
+      // What the check answers is of the newest copy. The app reads another while that one waits.
+      if (shown && shown !== current) result = asWaiting({ ...result, dataVersion: shown.release.data_version }, current?.release.data_version);
       lastUpdate = result;
       // A stored file that did not open stays named until an update moves to a newer release:
       // a manifest that offers nothing newer than the open copy says nothing about that file,
       // which may be newer than both (a stale or replayed manifest).
-      if (result.status === "updated") {
+      if (result.stored !== undefined) {
         unopened = null;
         unopenedRelease = null;
       }
@@ -960,8 +1068,6 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
         }
         next = await downloadWhole(m, database, home, databaseKey, signal);
       }
-      const previous = current;
-      current = next;
       let storageError: string | undefined;
       try {
         await writePointer(next.file, next.release);
@@ -969,19 +1075,25 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       } catch (error) {
         storageError = message(error);
       }
-      if (previous) {
-        while (previous.reading.size > 0) await Promise.allSettled(previous.reading);
-        await previous.conn.close().catch(() => {});
+      // With no wait between these, as the app may call `swapIn` in any.
+      const previous = current;
+      const wasUnstored = unstored;
+      const read = shown;
+      current = next;
+      unstored = storageError !== undefined;
+      // One found damaged gives way at once, as the app can read nothing from the damaged part of it.
+      const holds = options.holdUpdates === true && read !== null && !read.damaged;
+      if (!holds) shown = next;
+      // A copy the app still reads goes when `swapIn` lets go of it.
+      for (const old of new Set(holds ? [previous] : [previous, read])) {
+        if (!old || (holds && old === read)) continue;
+        await letGo(old);
         // Kept when the pointer still names it, for the next launch: not when that one was not stored
         // either, unless the pointer names it all the same (its write took effect and then failed) or cannot be read.
-        if (storageError === undefined || (unstored && (await isUnnamed(previous.file)))) await removeQuietly(previous.file);
-        else replaced = previous.file;
+        if (storageError === undefined || (wasUnstored && (await isUnnamed(old.file)))) await removeQuietly(old.file);
+        else replaced.add(old.file);
       }
-      if (storageError === undefined && replaced !== null) {
-        await removeQuietly(replaced);
-        replaced = null;
-      }
-      unstored = storageError !== undefined;
+      if (storageError === undefined) await removeReplaced();
       await applyFailed.write(null);
       await databaseFailed.write(null);
       // Unless a read has found the new one damaged already.
@@ -999,7 +1111,16 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
     }
   }
 
+  /** Closes a copy once nothing reads it. */
+  async function letGo(copy: Open) {
+    while (copy.reading.size > 0) await Promise.allSettled(copy.reading);
+    await copy.conn.close().catch(() => {});
+  }
+
+  /** The newest copy, which updates start from. */
   let current: Open | null = open;
+  /** The copy the app reads: the newest, unless that one waits for `swapIn`. */
+  let shown: Open | null = open;
   if (!current) {
     // First, as what a stopped download left behind may be what fills the disk.
     await tidy([]);
@@ -1013,7 +1134,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   }
   const opened: Open = current;
   await tidy([opened.file]);
-  const now = () => current ?? opened;
+  const now = () => shown ?? opened;
 
   /** Runs a read at once. */
   function run<T>(o: Open, reading: Read<T>): T {
@@ -1059,11 +1180,28 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
 
   /** Runs a search through promises, holding the release open while its words are read too. */
   function searchAsync<T>(o: Open, search: Search<T>): Promise<T> {
-    const running = searchIndexAsync(o).then((index) => runAsync(o, search(index)));
+    const own = ownOver(o);
+    const running = searchIndexAsync(o).then((index) => runAsync(o, search(index, own)));
     o.reading.add(running);
     const done = () => void o.reading.delete(running);
     running.then(done, done);
     return running;
+  }
+
+  /** The app's own data, as it is when a read is called, over the release that read is of. */
+  function ownOver(o: Open): Own {
+    const laid = own;
+    return () => layOver(o, laid);
+  }
+  const laidOver = (o: Open) => run(o, layOver(o, own));
+  const read = <T>(o: Open, reading: (own: Own) => Read<T>): T => run(o, reading(ownOver(o)));
+  const readAsync = <T>(o: Open, reading: (own: Own) => Read<T>): Promise<T> => runAsync(o, reading(ownOver(o)));
+
+  /** The id a place of the release has now, or undefined. */
+  function inRelease({ conn }: Open, id: string): string | undefined {
+    if (conn.all("SELECT id FROM places WHERE id = ?", [id]).length > 0) return id;
+    const row = conn.all("SELECT m.merged_into AS id FROM merged m JOIN places p ON p.id = m.merged_into WHERE m.id = ?", [id])[0];
+    return typeof row?.id === "string" ? row.id : undefined;
   }
 
   const places: Places = {
@@ -1084,43 +1222,55 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
     get lastUpdate() {
       return lastUpdate;
     },
+    get waitingVersion() {
+      return current && current !== shown ? current.release.data_version : null;
+    },
+    swapIn,
+    setOwn(next) {
+      own = checkOwn(next);
+    },
     get size() {
       const o = now();
       o.size ??= Number(o.conn.all("SELECT count(*) AS n FROM places")[0]?.n ?? 0);
-      return o.size;
+      const { replaced, places: laid } = laidOver(o);
+      return o.size - replaced.size + laid.size;
     },
     all() {
       const o = now();
       o.all ??= o.conn.all("SELECT record FROM places ORDER BY id").map((row) => parse(row.record));
-      return o.all;
+      const laid = laidOver(o);
+      return laid.isEmpty ? o.all : [...o.all.filter(({ id }) => !laid.replaced.has(id)), ...laid.places.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
     },
-    resolveId(id) {
-      const { conn } = now();
-      if (conn.all("SELECT id FROM places WHERE id = ?", [id]).length > 0) return id;
-      const row = conn.all("SELECT m.merged_into AS id FROM merged m JOIN places p ON p.id = m.merged_into WHERE m.id = ?", [id])[0];
-      return typeof row?.id === "string" ? row.id : undefined;
+    resolveId(asked) {
+      const o = now();
+      const laid = laidOver(o);
+      const id = laid.follow(asked);
+      const found = laid.find(id) ? id : inRelease(o, id);
+      return found === undefined || laid.find(found) === null ? undefined : found;
     },
-    get: (...args) => run(now(), reads.get(...args)),
-    near: (...args) => run(now(), reads.near(...args)),
-    along: (...args) => run(now(), reads.along(...args)),
-    list: (...args) => run(now(), reads.list(...args)),
-    count: (...args) => run(now(), reads.count(...args)),
+    get: (id) => read(now(), (own) => reads.get(own, id)),
+    released: (id) => read(now(), (own) => reads.released(own, id)),
+    near: (...args) => read(now(), (own) => reads.near(own, ...args)),
+    along: (...args) => read(now(), (own) => reads.along(own, ...args)),
+    list: (...args) => read(now(), (own) => reads.list(own, ...args)),
+    count: (...args) => read(now(), (own) => reads.count(own, ...args)),
     search(text, searchOptions) {
       const o = now();
       const search = searches.search(text, searchOptions);
-      return search ? run(o, search(searchIndex(o))) : [];
+      return search ? run(o, search(searchIndex(o), ownOver(o))) : [];
     },
     countSearch(text, searchOptions) {
       const o = now();
       const search = searches.countSearch(text, searchOptions);
-      return run(o, search(searchIndex(o)));
+      return run(o, search(searchIndex(o), ownOver(o)));
     },
     async: {
-      get: (...args) => runAsync(now(), reads.get(...args)),
-      near: (...args) => runAsync(now(), reads.near(...args)),
-      along: (...args) => runAsync(now(), reads.along(...args)),
-      list: (...args) => runAsync(now(), reads.list(...args)),
-      count: (...args) => runAsync(now(), reads.count(...args)),
+      get: (id) => readAsync(now(), (own) => reads.get(own, id)),
+      released: (id) => readAsync(now(), (own) => reads.released(own, id)),
+      near: (...args) => readAsync(now(), (own) => reads.near(own, ...args)),
+      along: (...args) => readAsync(now(), (own) => reads.along(own, ...args)),
+      list: (...args) => readAsync(now(), (own) => reads.list(own, ...args)),
+      count: (...args) => readAsync(now(), (own) => reads.count(own, ...args)),
       async search(text, searchOptions) {
         const search = searches.search(text, searchOptions);
         return search ? searchAsync(now(), search) : [];

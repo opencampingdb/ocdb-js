@@ -1,8 +1,9 @@
 export { openPlaces, OpenError, CHECK_INTERVAL_MS, DEFAULT_MANIFEST_URL } from "./places.js";
-export type { AsyncReads, BundledRelease, FetchLike, NearOptions, NearbyPlace, OpenOptions, Places, ReleaseInfo, UpdateFailure, UpdateResult } from "./places.js";
+export type { AsyncReads, BundledRelease, FetchLike, NearOptions, NearbyPlace, OpenOptions, Places, ReleaseInfo, UpdateFailure, UpdateOptions, UpdateResult } from "./places.js";
 export { ATTRIBUTION, ATTRIBUTION_LINKS, displayName, kindLabel } from "./display.js";
 export type { DisplayName } from "./display.js";
 export type { Bounds, CountOptions, ListOptions, PlaceCounts, PlaceSummary } from "./filter.js";
+export type { OwnData, OwnPlace, PlaceChanges, PlaceEdit } from "./own.js";
 export type { AlongOptions, Point, RoutePlace } from "./route.js";
 export type { FoundPlace, SearchCounts, SearchOptions } from "./search.js";
 export { memoryStorage } from "./storage.js";

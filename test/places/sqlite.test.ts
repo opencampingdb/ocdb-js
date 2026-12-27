@@ -305,6 +305,27 @@ describe("the SQLite backend", () => {
     assert.equal(readdirSync(folder).filter((name) => name.endsWith(".db")).length, 1);
   });
 
+  it("removes every file it kept while the pointer could not be written or read, once it can", async () => {
+    const { server, folder } = await openFirst(3);
+    let locked = false;
+    const host = nodeSqliteHost(folder, server.fetch, { failPointer: () => locked });
+    const read = host.read;
+    host.read = async (key) => {
+      if (locked && key === "database.json") throw new Error("not permitted");
+      return read(key);
+    };
+    const places = await openPlaces({ fetch: server.fetch, manifestUrl: MANIFEST_URL, sqlite: host, update: false });
+    locked = true;
+    for (const n of [2, 3, 4]) {
+      publish(server, makeSqliteRelease({ n }));
+      assert.equal((await places.update()).stored, false);
+    }
+    locked = false;
+    publish(server, makeSqliteRelease({ n: 5 }));
+    assert.equal((await places.update()).stored, true);
+    assert.equal(readdirSync(folder).filter((name) => name.endsWith(".db")).length, 1);
+  });
+
   it("stores a bundled copy that could not be named on a later check", async () => {
     const { server, folder } = await openFirst(3);
     const bundled = publish(server, makeSqliteRelease({ n: 2, places: release2Places() }));
@@ -762,8 +783,14 @@ describe("the SQLite backend", () => {
     const server = fakeServer();
     const release = publish(server, makeSqliteRelease({ layout, places: many }));
     const folder = temporaryFolder();
-    const launch = (options: { bundled?: SqliteRelease; update?: boolean } = {}) =>
-      openPlaces({ fetch: server.fetch, manifestUrl: MANIFEST_URL, sqlite: nodeSqliteHost(folder, server.fetch, options.bundled ? { bundled: options.bundled } : {}), update: options.update ?? false });
+    const launch = (options: { bundled?: SqliteRelease; update?: boolean; hold?: boolean; failPointer?: () => boolean } = {}) =>
+      openPlaces({
+        fetch: server.fetch,
+        manifestUrl: MANIFEST_URL,
+        sqlite: nodeSqliteHost(folder, server.fetch, { ...(options.bundled ? { bundled: options.bundled } : {}), ...(options.failPointer ? { failPointer: options.failPointer } : {}) }),
+        update: options.update ?? false,
+        holdUpdates: options.hold,
+      });
     await launch();
     const file = join(folder, JSON.parse(readFileSync(join(folder, "database.json"), "utf8")).file);
     const bytes = readFileSync(file);
@@ -805,6 +832,41 @@ describe("the SQLite backend", () => {
     await vi.waitFor(() => assert.equal(places.lastUpdate?.status, "updated"));
     assert.equal(places.all().length, 400);
     assert.ok(!readdirSync(online.folder).includes("damaged.txt"));
+  });
+
+  it("swaps in the release that waits once the open one is found damaged", async () => {
+    const { server, folder, launch, many } = await damagedCopy();
+    const places = await launch({ hold: true });
+    publish(server, makeSqliteRelease({ layout, n: 2, places: many }));
+    assert.equal((await places.update()).status, "ready");
+    assert.throws(() => places.all());
+    assert.deepEqual(await places.update(), { status: "updated", dataVersion: dataVersion(2), stored: true });
+    assert.equal(places.all().length, 400);
+    assert.equal((await places.update()).status, "up_to_date");
+  });
+
+  it("swaps in the replacement of a damaged copy at once, though updates are held", async () => {
+    const { server, folder, launch, many } = await damagedCopy();
+    const places = await launch({ hold: true });
+    assert.throws(() => places.all());
+    publish(server, makeSqliteRelease({ layout, n: 3, places: many }));
+    assert.deepEqual(await places.update(), { status: "updated", dataVersion: dataVersion(3), stored: true });
+    assert.equal(places.waitingVersion, null);
+    assert.equal(places.all().length, 400);
+    assert.equal(readdirSync(folder).filter((name) => name.endsWith(".db")).length, 1);
+  });
+
+  it("notes damage to the copy the next launch opens, though a newer one waits", async () => {
+    const { server, folder, launch, many } = await damagedCopy();
+    const places = await launch({ hold: true, failPointer: () => true });
+    publish(server, makeSqliteRelease({ layout, n: 2, places: many }));
+    const result = await places.update();
+    assert.deepEqual([result.status, result.stored], ["ready", false]);
+    assert.throws(() => places.all());
+    await vi.waitFor(() => assert.ok(readdirSync(folder).includes("damaged.txt")));
+    const next = await launch({ update: true });
+    await vi.waitFor(() => assert.equal(next.lastUpdate?.status, "updated"));
+    assert.equal(next.all().length, 400);
   });
 
   it("never carries damage no read has found into the next release", async () => {

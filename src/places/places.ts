@@ -13,6 +13,7 @@ import {
   type PlaceSummary,
 } from "./filter.js";
 import { Grid, distanceKm } from "./grid.js";
+import { Laid, checkOwn, touchedIds, within, type CheckedOwn, type OwnData } from "./own.js";
 import {
   ReleaseError,
   builtInGunzip,
@@ -33,7 +34,7 @@ import {
   type ReleaseProblem,
 } from "./release.js";
 import { alongRoute, type AlongOptions, type Point, type RoutePlace } from "./route.js";
-import { SearchIndex, searchLimit, type FoundPlace, type SearchCounts, type SearchOptions, type Searchable } from "./search.js";
+import { SearchIndex, searchLimit, searchable, type FoundPlace, type SearchCounts, type SearchOptions } from "./search.js";
 import type { Sha256 } from "./sha256.js";
 import { openSqlitePlaces, type SqliteHost } from "./sqlite.js";
 import { memoryStorage, type ReleaseStorage } from "./storage.js";
@@ -91,6 +92,17 @@ export interface OpenOptions {
    * it is in `lastUpdate`.
    */
   onUpdate?: ((result: UpdateResult) => void | Promise<void>) | undefined;
+  /**
+   * Whether a newer release that has been downloaded, checked and stored
+   * waits for `swapIn()` rather than being swapped in at once. Defaults to
+   * false. With true, a check that got one answers `ready`, and reads go on
+   * answering from the open release. The next launch opens the newer one
+   * either way. While one waits it takes room: a second database with the
+   * SQLite backend, and a second release in memory with the NDJSON one.
+   */
+  holdUpdates?: boolean | undefined;
+  /** The app's own places and edits, laid over the release from the start: see `Places.setOwn`. */
+  own?: OwnData | undefined;
   /** Defaults to `DEFAULT_MANIFEST_URL`. Must be https. */
   manifestUrl?: string | undefined;
   /** Defaults to `globalThis.fetch`. */
@@ -130,19 +142,22 @@ export interface UpdateResult {
    * nothing was downloaded. `older_release`: the manifest names a release
    * made before the open one (an older release marked latest), so nothing
    * was downloaded and the open copy stays. `updated`: a new release was
-   * checked, stored and opened. `format_unsupported`: the manifest's `format_version` is newer
+   * checked, stored and opened. `ready`: the same, but with `holdUpdates` it
+   * waits for `swapIn()`, and `waitingVersion` names it. `format_unsupported`: the manifest's `format_version` is newer
    * than this package reads, or, with the SQLite backend, its database's
    * `layout_version` is not one it reads, so the last good copy stays open. `failed`:
    * see `reason`; the last good copy stays open.
    */
-  status: "up_to_date" | "updated" | "older_release" | "format_unsupported" | "failed";
+  status: "up_to_date" | "updated" | "ready" | "older_release" | "format_unsupported" | "failed";
   /** The release open after the call. */
   dataVersion: string;
+  /** The release that waits for `swapIn()`, when one does. */
+  waitingVersion?: string;
   /** Set when `status` is `failed`. */
   reason?: UpdateFailure;
   /**
-   * Set when `status` is `updated`: false when the new release is open but
-   * could not be stored (a full disk, say), so the next run starts from the
+   * Set when `status` is `updated`, or `ready` for a release this check
+   * downloaded: false when the new release is open, or waits, but could not be stored (a full disk, say), so the next run starts from the
    * older copy again, unless a later check in this run finds it still the
    * latest and can store it. `message` says why.
    */
@@ -185,6 +200,12 @@ export interface NearbyPlace {
   distanceKm: number;
 }
 
+export interface UpdateOptions {
+  signal?: AbortSignal | undefined;
+  /** See `Places.update`. */
+  knownDataVersion?: string | undefined;
+}
+
 /** What the open release is. */
 export interface ReleaseInfo {
   dataVersion: string;
@@ -201,26 +222,36 @@ export interface ReleaseInfo {
 
 /** See `Places.async`. */
 export type AsyncReads = {
-  [K in "get" | "near" | "along" | "search" | "countSearch" | "list" | "count"]: (...args: Parameters<Places[K]>) => Promise<ReturnType<Places[K]>>;
+  [K in "get" | "released" | "near" | "along" | "search" | "countSearch" | "list" | "count"]: (...args: Parameters<Places[K]>) => Promise<ReturnType<Places[K]>>;
 };
 
-/** An open release. `update()` swaps in a newer one in place. */
+/** An open release, with the app's own data over it. `update()` swaps in a newer one in place. */
 export interface Places {
   readonly info: ReleaseInfo;
   readonly dataVersion: string;
   /** The attribution line to show wherever the data appears. */
   readonly attribution: string;
-  /** How many places the release holds. */
+  /**
+   * Lays the app's own places, edits and links over the release, in place of
+   * those laid before: `{}` takes them all off. Every read then answers with
+   * them, and so it does from each release swapped in later. The package
+   * keeps them in memory only, so give them to `openPlaces` as `own` at each
+   * launch. Throws a `RangeError`, and changes nothing, when one is not right.
+   */
+  setOwn(own: OwnData): void;
+  /** How many places there are: the release's, with the app's own data over them. */
   readonly size: number;
   /**
-   * Every place, in release order (by id with the SQLite backend, which
+   * Every place, in release order and then the app's own and changed ones (by id with the SQLite backend, which
    * reads and parses them all on the first call: use `near` and `get` where
    * you can).
    */
   all(): readonly Place[];
   /** The place with this id, following a merged id to the place it became. Undefined when the id was removed. */
   get(id: string): Place | undefined;
-  /** The id a stored id now points at (itself, or the place it was merged into), or undefined when it was removed. */
+  /** The place as the release has it, without the app's own data: undefined for an own place. For telling when the release has caught up with an edit. */
+  released(id: string): Place | undefined;
+  /** The id a stored id now points at (itself, the place it was merged into, or where the app's own links lead), or undefined when it was removed or the app hides it. */
   resolveId(id: string): string | undefined;
   /** Places within `radiusKm` of a point, nearest first. */
   near(lat: number, lon: number, options?: NearOptions): NearbyPlace[];
@@ -272,8 +303,17 @@ export interface Places {
    * first call's `signal` also stops it for the others. The check
    * `openPlaces` starts has no signal: a call made while it runs cannot stop
    * it.
+   *
+   * `knownDataVersion` is the newest release the app has heard of, such as
+   * the feedback half's recent list names. When it is the newest one here,
+   * open or waiting for `swapIn()`, nothing is fetched. A call made while
+   * another runs gets that one's result, whatever its options.
    */
-  update(options?: { signal?: AbortSignal | undefined }): Promise<UpdateResult>;
+  update(options?: UpdateOptions): Promise<UpdateResult>;
+  /** The release that waits for `swapIn()`, or null when none does. Only `holdUpdates` makes one wait. */
+  readonly waitingVersion: string | null;
+  /** Swaps in the release that waits, so that every read after it answers from that one. False when none waits. Reads through promises made before it finish on the old one. */
+  swapIn(): boolean;
 }
 
 /** Thrown by `openPlaces` when there is no copy to open and none could be, or was to be, downloaded. */
@@ -315,18 +355,13 @@ interface Open {
   grid: Grid;
   search?: SearchIndex;
   hasStates?: boolean;
+  laid?: Laid;
 }
 
 function index(release: LoadedRelease, source: ReleaseInfo["source"]): Open {
   const byId = new Map<string, Place>();
   for (const place of release.places) byId.set(place.id, place);
   return { release, source, byId, grid: new Grid(release.places) };
-}
-
-function* searchables(places: readonly Place[]): Generator<Searchable> {
-  for (const { id, kind, group, location, name, label, facts } of places) {
-    yield { id, kind, group, lat: location.lat, lon: location.lon, name, label: label?.text, suburb: facts?.address?.suburb, town: facts?.locality?.name, state: facts?.address?.state };
-  }
 }
 
 /** Whether the last check was long enough ago for `openPlaces` to check again. One still to come, noted before the clock was put right, counts as due. */
@@ -373,11 +408,11 @@ export function nearest(found: NearbyPlace[], limit: number): NearbyPlace[] {
  * runs gets that check's result, and `onUpdate` hears each result once the
  * check has finished.
  */
-export function shareUpdates(run: (signal?: AbortSignal) => Promise<UpdateResult>, onUpdate: OpenOptions["onUpdate"]): Places["update"] {
+export function shareUpdates(run: (options: UpdateOptions) => Promise<UpdateResult>, onUpdate: OpenOptions["onUpdate"]): Places["update"] {
   let running: Promise<UpdateResult> | null = null;
   return (updateOptions = {}) => {
     if (!running) {
-      running = run(updateOptions.signal)
+      running = run(updateOptions)
         .finally(() => {
           running = null;
         })
@@ -396,6 +431,12 @@ export function shareUpdates(run: (signal?: AbortSignal) => Promise<UpdateResult
   };
 }
 
+/** A result while a release waits for `swapIn`. */
+export function asWaiting(result: UpdateResult, waitingVersion: string | undefined): UpdateResult {
+  if (waitingVersion === undefined) return result;
+  return { ...result, status: result.status === "updated" || result.status === "up_to_date" ? "ready" : result.status, waitingVersion };
+}
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** React Native keeps and sends the host's cookies unless told not to, which would tell one device's requests from another's. Browsers send none to another site, servers keep none, and some of those refuse the setting. */
@@ -409,6 +450,7 @@ const withoutCookies = (): { credentials?: "omit" } => ((globalThis as { navigat
  * release and waits for it, and throws `OpenError` if that fails.
  */
 export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
+  let own: CheckedOwn = checkOwn(options.own ?? {});
   const storage = options.storage ?? memoryStorage();
   const manifestUrl = options.manifestUrl ?? DEFAULT_MANIFEST_URL;
   if (typeof manifestUrl !== "string" || !downloadsOf(manifestUrl)) throw new TypeError("openPlaces: manifestUrl must be https");
@@ -450,7 +492,7 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
     if (options.storage || options.bundled || options.gunzip || options.sha256) {
       throw new TypeError("openPlaces: with sqlite, the host keeps the files and the bundled copy, so do not pass storage, bundled, gunzip or sha256");
     }
-    return openSqlitePlaces(options, options.sqlite, { get, fileUrl, manifestUrl });
+    return openSqlitePlaces(options, options.sqlite, { get, fileUrl, manifestUrl }, own);
   }
 
   const gunzip = options.gunzip ?? builtInGunzip();
@@ -699,20 +741,64 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
   }
 
   let current: Open = open;
+  /** The newest release there is, when it waits for `swapIn`. */
+  let waiting: LoadedRelease | null = null;
 
-  async function runUpdate(signal?: AbortSignal): Promise<UpdateResult> {
-    const result = await fetchLatest(current.release.manifest, signal);
-    if (result.status === "updated") current = index(result.release, "download");
+  async function runUpdate({ signal, knownDataVersion }: UpdateOptions): Promise<UpdateResult> {
+    const newest = () => (waiting ?? current.release).manifest;
+    let result: Awaited<ReturnType<typeof fetchLatest>>;
+    if (knownDataVersion !== undefined && knownDataVersion === newest().data_version) {
+      if (unstored) await store(unstored).catch(() => {}); // Still open; the next check tries again.
+      result = { status: "up_to_date" };
+    } else result = await fetchLatest(newest(), signal);
+    if (result.status === "updated") {
+      if (options.holdUpdates) waiting = result.release;
+      else current = index(result.release, "download");
+    }
     const dataVersion = current.release.manifest.data_version;
     if (result.status === "updated") lastUpdate = updatedResult(dataVersion, result.storageError);
     else if (result.status === "up_to_date") lastUpdate = { status: "up_to_date", dataVersion };
     else if (result.status === "older_release") lastUpdate = { status: "older_release", dataVersion };
     else if (result.status === "format_unsupported") lastUpdate = { status: "format_unsupported", dataVersion, message: result.message };
     else lastUpdate = { status: "failed", dataVersion, reason: result.reason, message: result.message };
-    return lastUpdate;
+    return (lastUpdate = asWaiting(lastUpdate, waiting?.manifest.data_version));
   }
 
-  const searchIndex = (o: Open) => (o.search ??= new SearchIndex().add(searchables(o.release.places)));
+  const searchIndex = (o: Open) => (o.search ??= new SearchIndex().add(o.release.places.map(searchable)));
+
+  /** The app's own data over the open release. */
+  function laid(): Laid {
+    const o = current;
+    if (o.laid?.own !== own) {
+      const places = new Map<string, { place: Place; state: unknown }>();
+      const merged = new Map<string, string>();
+      const take = (id: string) => {
+        const place = o.byId.get(id);
+        if (place) places.set(id, { place, state: place.state });
+        return place !== undefined;
+      };
+      for (const id of touchedIds(own)) {
+        const into = take(id) ? undefined : o.release.redirects.get(id);
+        if (into !== undefined && take(into)) merged.set(id, into);
+      }
+      o.laid = new Laid(own, { places, merged });
+    }
+    return o.laid;
+  }
+
+  /** The id a release place has now, or undefined. */
+  function resolve(id: string): string | undefined {
+    if (current.byId.has(id)) return id;
+    const into = current.release.redirects.get(id);
+    return into !== undefined && current.byId.has(into) ? into : undefined;
+  }
+
+  /** The places to read: the release's but for those own data replaces, then own data's. */
+  function* everyPlace(): Generator<Place> {
+    const { replaced, places } = laid();
+    for (const place of current.release.places) if (!replaced.has(place.id)) yield place;
+    yield* places.values();
+  }
 
   /** The options once checked, refusing `states` where the release does not say which state a place is in. */
   function filterOf(options: ListOptions, call: string): Filter {
@@ -723,6 +809,9 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
     }
     return filter;
   }
+
+  /** A place that has just been found. */
+  const inHand = (id: string): Place => laid().places.get(id) ?? current.byId.get(id)!;
 
   const places: Places = {
     get info() {
@@ -742,45 +831,68 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
     get lastUpdate() {
       return lastUpdate;
     },
+    get waitingVersion() {
+      return waiting?.manifest.data_version ?? null;
+    },
+    swapIn() {
+      if (!waiting) return false;
+      current = index(waiting, "download");
+      waiting = null;
+      return true;
+    },
+    setOwn(next) {
+      own = checkOwn(next);
+    },
     get size() {
-      return current.release.places.length;
+      const { replaced, places } = laid();
+      return current.release.places.length - replaced.size + places.size;
     },
     all() {
-      return current.release.places;
+      return laid().isEmpty ? current.release.places : [...everyPlace()];
     },
     resolveId(id) {
-      if (current.byId.has(id)) return id;
-      const into = current.release.redirects.get(id);
-      return into !== undefined && current.byId.has(into) ? into : undefined;
+      const now = laid().follow(id);
+      const found = laid().find(now) ? now : resolve(now);
+      return found === undefined || laid().find(found) === null ? undefined : found;
     },
     get(id) {
-      const resolved = places.resolveId(id);
-      return resolved === undefined ? undefined : current.byId.get(resolved);
+      const now = places.resolveId(id);
+      return now === undefined ? undefined : (laid().find(now) ?? current.byId.get(now));
+    },
+    released(id) {
+      const now = resolve(laid().follow(id));
+      return now === undefined ? undefined : current.byId.get(now);
     },
     near(lat, lon, nearOptions = {}) {
       const { radiusKm, limit } = nearArgs(lat, lon, nearOptions);
       const filter = filterOf(nearOptions, "near");
+      const { replaced } = laid();
       const found: NearbyPlace[] = [];
-      for (const place of current.grid.candidates(lat, lon, radiusKm)) {
+      const consider = (place: Place) => {
         const d = distanceKm(lat, lon, place.location.lat, place.location.lon);
-        if (d <= radiusKm && matches(place, filter)) found.push({ place, distanceKm: d });
-      }
+        if (d <= radiusKm) found.push({ place, distanceKm: d });
+      };
+      for (const place of current.grid.candidates(lat, lon, radiusKm)) if (!replaced.has(place.id) && matches(place, filter)) consider(place);
+      laid().passing(filter).forEach(consider);
       return nearest(found, limit);
     },
     along(route, alongOptions = {}) {
-      const { byId, grid } = current;
+      const { grid } = current;
       const filter = filterOf(alongOptions, "along");
       const reading = alongRoute(route, alongOptions);
+      const { replaced } = laid();
+      const passing = new Grid(laid().passing(filter));
       let step = reading.next();
       while (!step.done) {
         const { centre, radiusKm } = step.value;
-        step = reading.next(grid.candidates(centre.lat, centre.lon, radiusKm));
+        const inRelease = [...grid.candidates(centre.lat, centre.lon, radiusKm)].filter(({ id }) => !replaced.has(id));
+        step = reading.next([...inRelease, ...within(passing, centre, radiusKm)]);
       }
       const { found, limit } = step.value;
       const out: RoutePlace[] = [];
       for (const { id, ...nearest } of found) {
         if (out.length >= limit) break;
-        const place = byId.get(id)!;
+        const place = inHand(id);
         if (matches(place, filter)) out.push({ place, ...nearest });
       }
       return out;
@@ -790,10 +902,9 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
       const filter = filterOf(searchOptions, "search");
       const found: FoundPlace[] = [];
       if (limit === 0) return found;
-      const o = current;
-      for (const { id, ...rest } of searchIndex(o).search(text, searchOptions)) {
+      for (const { id, ...rest } of searchIndex(current).search(text, searchOptions, laid())) {
         if (found.length >= limit) break;
-        const place = o.byId.get(id)!;
+        const place = inHand(id);
         if (matches(place, filter)) found.push({ place, ...rest });
       }
       return found;
@@ -801,10 +912,9 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
     countSearch(text, searchOptions = {}) {
       const filter = filterOf(searchOptions, "countSearch");
       const everything = filterOf({ includeClosed: filter.includeClosed }, "countSearch");
-      const o = current;
       const counts: SearchCounts = { total: 0, hidden: 0 };
-      for (const { id } of searchIndex(o).search(text, { bounds: filter.bounds })) {
-        const place = o.byId.get(id)!;
+      for (const { id } of searchIndex(current).search(text, { bounds: filter.bounds }, laid())) {
+        const place = inHand(id);
         if (matches(place, filter)) counts.total++;
         else if (matches(place, everything)) counts.hidden++;
       }
@@ -812,16 +922,17 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
     },
     list(listOptions = {}) {
       const filter = filterOf(listOptions, "list");
-      const found = current.release.places.filter((place) => matches(place, filter));
+      const found = [...everyPlace()].filter((place) => matches(place, filter));
       return found.sort((a, b) => (a.id < b.id ? -1 : 1)).map(summary);
     },
     count(countOptions = {}) {
       const facts = checkFacts(countOptions.facts);
-      return countPlaces(current.release.places, filterOf(countOptions, "count"), facts);
+      return countPlaces(everyPlace(), filterOf(countOptions, "count"), facts);
     },
     // The release is in memory, so there is nothing to wait for.
     async: {
       get: async (...args) => places.get(...args),
+      released: async (...args) => places.released(...args),
       near: async (...args) => places.near(...args),
       along: async (...args) => places.along(...args),
       search: async (...args) => places.search(...args),

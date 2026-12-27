@@ -70,6 +70,8 @@ Opens the newest copy it has, the one in `storage` or the `bundled` one, whichev
 | `update` | `true` | Whether opening also checks for a newer release when there is already a copy. The check runs after `openPlaces` answers, at most once an hour (`CHECK_INTERVAL_MS`), or a day after one that found the disk full or could not store its release. With `false`, nothing is fetched unless there is no copy at all, and you call `update()` when you choose. |
 | `downloadWhenMissing` | `true` | Whether opening downloads the latest release when there is no copy at all. With `false` it throws an `OpenError` whose `reason` is `no_copy` instead. With `update` `false` too, it makes no request. |
 | `onUpdate` | none | Called with the `UpdateResult` each time a check finishes, the one opening starts included. When `status` is `updated`, the same `Places` now answers from the new release: show it again. |
+| `holdUpdates` | `false` | Whether a newer release waits for `swapIn()` instead of being swapped in as soon as it is stored. See [When a new release swaps in](#when-a-new-release-swaps-in). |
+| `own` | none | The app's own places and edits, laid over the release from the start. See [Your own places and edits](#your-own-places-and-edits). |
 | `fetch` | `globalThis.fetch` | Must follow redirects. |
 | `gunzip` | `DecompressionStream` | Pass one where the runtime has none, as in React Native. |
 | `sha256` | `crypto.subtle`, else plain JavaScript | A SHA-256 digest that takes the bytes and gives the 32 digest bytes. Pass a native one in React Native: see below. |
@@ -83,7 +85,10 @@ Every file is checked against the manifest's `bytes` and `sha256` before it is u
 
 | | |
 | --- | --- |
-| `update({ signal }?)` | Fetches the manifest and, only when it names a newer release than the open one, downloads, checks, stores and opens it. With the SQLite backend, when a read has found the open database damaged, it downloads that release again too. Never throws. Answers `{ status, dataVersion, reason?, stored?, message? }`, where `status` is `up_to_date`, `updated`, `older_release`, `format_unsupported` or `failed`, and `reason` is `network`, `manifest`, `checksum`, `gunzip`, `parse` or `storage` (with the SQLite backend, a file the update wrote could not be read back or copied). `network` covers a request that failed and a server that answered other than 2xx, such as 404: for a request made with `fetch`, `message` names the HTTP status (`<url>: HTTP 404`). In every case but `updated` the open release stays as it was. `older_release` means the manifest names a release made before the open one (a stale or re-pointed manifest, or an app whose bundled copy is newer than the latest release): nothing is downloaded, so the app never moves back. A release's time is the commit time its `data_version` starts with (`<yyyymmdd>T<hhmmss>Z-<short sha>`), else its `generated` time. A time that cannot be read, or that is more than a day ahead of the device's clock, is never taken as older or newer: it never refuses an update, and never passes over a stored copy for a bundled one. `stored: false` means the new release is open but could not be stored, for example on a full disk: the next check that finds it still the latest tries to store it again, without another download. Calls made while one runs share it, including its `signal`; the check `openPlaces` starts has none, so a call made while it runs cannot stop it. |
+| `update({ signal, knownDataVersion }?)` | Fetches the manifest and, only when it names a newer release than the open one, downloads, checks, stores and opens it. With the SQLite backend, when a read has found the open database damaged, it downloads that release again too. Never throws. Answers `{ status, dataVersion, waitingVersion?, reason?, stored?, message? }`, where `status` is `up_to_date`, `updated`, `ready` (only with `holdUpdates`), `older_release`, `format_unsupported` or `failed`, and `reason` is `network`, `manifest`, `checksum`, `gunzip`, `parse` or `storage` (with the SQLite backend, a file the update wrote could not be read back or copied). `network` covers a request that failed and a server that answered other than 2xx, such as 404: for a request made with `fetch`, `message` names the HTTP status (`<url>: HTTP 404`). In every case but `updated` the open release stays as it was. `older_release` means the manifest names a release made before the open one (a stale or re-pointed manifest, or an app whose bundled copy is newer than the latest release): nothing is downloaded, so the app never moves back. A release's time is the commit time its `data_version` starts with (`<yyyymmdd>T<hhmmss>Z-<short sha>`), else its `generated` time. A time that cannot be read, or that is more than a day ahead of the device's clock, is never taken as older or newer: it never refuses an update, and never passes over a stored copy for a bundled one. `stored: false` means the new release is open but could not be stored, for example on a full disk: the next check that finds it still the latest tries to store it again, without another download. Calls made while one runs share it, including its `signal`; the check `openPlaces` starts has none, so a call made while it runs cannot stop it. `knownDataVersion` is the newest release the app has heard of, such as `release.data_version` on the feedback half's recent list: when that is the newest one the package has, open or waiting, it makes no request. |
+| `swapIn()`, `waitingVersion` | Swaps in the release that waits, and which one that is, or `null`. See [When a new release swaps in](#when-a-new-release-swaps-in). |
+| `setOwn({ places, edits, links })` | Lays the app's own places and edits over the release, in place of those laid before. See [Your own places and edits](#your-own-places-and-edits). |
+| `released(id)` | The place as the release has it, without the app's own data, or `undefined`. |
 | `lastUpdate` | The result of the last finished check, including the download `openPlaces` waited for and the check it started, or `null` before one finishes. |
 | `get(id)` | The place with this id. A merged id leads to the place it was merged into. `undefined` when the id was removed. |
 | `resolveId(id)` | The id a stored id points at now (itself, or the place it was merged into), or `undefined`. Use it to move a saved favourite or note. |
@@ -93,17 +98,18 @@ Every file is checked against the manifest's `bytes` and `sha256` before it is u
 | `along(route, { withinKm, fromKm, kinds, groups, where, limit, includeClosed }?)` | Places near a route, in the order the route passes them, as `{ place, distanceKm, alongKm }`, at most `limit` (default 100). See [Places along a route](#places-along-a-route). |
 | `list({ bounds, kinds, groups, where, includeClosed }?)` | Every place the options let through, in brief, for a map or a list. See [Maps and counts](#maps-and-counts). |
 | `count({ bounds, kinds, groups, where, facts, includeClosed }?)` | How many places the options let through, by kind and by fact, and how many more only do not say. See [Maps and counts](#maps-and-counts). |
-| `async` | `get`, `near`, `along`, `search`, `countSearch`, `list` and `count`, answered through promises. See [Reads through promises](#reads-through-promises). |
+| `async` | `get`, `released`, `near`, `along`, `search`, `countSearch`, `list` and `count`, answered through promises. See [Reads through promises](#reads-through-promises). |
 | `displayName(place)` | `{ text, from }`: the place's name (`from: "name"`), else its Label (`"label"`), else its kind's label (`"kind"`). |
 | `all()` | Every place, closed ones too. |
-| `size`, `dataVersion`, `info` | The open release: its `data_version`, format, release tag, when it was made and where the copy came from (`download`, `storage` or `bundled`). |
+| `size` | How many places there are, closed ones too. |
+| `dataVersion`, `info` | The open release: its `data_version`, format, release tag, when it was made and where the copy came from (`download`, `storage` or `bundled`). |
 | `attribution` | The attribution line. |
 
 `near`, `search`, `countSearch`, `along`, `list` and `count` leave out places whose `status` is `closed`. Pass `includeClosed: true` to have them too, for example to let someone report that one has opened again. `get(id)` always answers them, so a saved favourite that has closed still opens: check its `status`. Places that are `reported_closed` or `temporarily_closed` are never left out: show a warning with them. Before 0.3.0 `near`, `search` and `along` answered closed places as well.
 
 About half of all places have no name. A place to stay without one may have a Label, a description such as "Campground by Black Bobs Creek". Show a Label as a description, never as the place's name, and never send it back in a report as a name.
 
-`displayName`, `kindLabel` and `KINDS` are also exported on their own. The `Place` and `Facts` types are generated from the release schema. Every fact is optional: a missing fact means not known, never no.
+`displayName`, `kindLabel` and `KINDS` are also exported on their own. The `Place` and `Facts` types are generated from the release schema. Every fact is optional: a missing fact means not known, never no. Treat the places a read gives as read only, as later reads may give the same objects: to change one, use an edit.
 
 ### Searching by name
 
@@ -175,6 +181,87 @@ const { total, unknown, byKind, byFact } = places.count({ ...options, facts: ["t
 - Show what a brief place says of itself: `standing: "shown"` is a place nobody has found there yet, `status` may be `reported_closed` or `temporarily_closed`, and `entry` may be `permit` or `private`.
 - `bounds` is in degrees. When `west` is more than `east`, the box crosses longitude 180.
 - `count` gives `total`, as many as `list`; `unknown`, how many more there would be with every filter in `includeUnknown`; `byKind`, without the kinds that have none; and `byFact`, how many of `total` say yes, say no and do not say.
+
+### Your own places and edits
+
+An app often has places and changes of its own: one a person just added, a correction sent and not in the data yet, a place somebody chose to hide. Give them to `setOwn` and every read answers with them, `count`, `search` and `size` included.
+
+```ts
+places.setOwn({
+  places: [{ id: "local_1", kind: "free_camp", location: { lat: -35.1, lon: 149.2 }, name: "Creek Flat", facts: { toilets: true } }],
+  edits: [
+    { id: "ocdb_01J00000000000000000000001", changes: { name: "New name", facts: { showers: true, fee: null } } },
+    { id: "ocdb_01J00000000000000000000003", hidden: true },
+  ],
+  links: { local_2: "ocdb_01J00000000000000000000008" },
+});
+```
+
+The app keeps this data, and the package holds it in memory and writes none of it to the release. The first read after each `setOwn` lays it, which takes a moment when there are thousands of edits. Pass it as `own` when you open, and call `setOwn` with all of it again whenever it changes: each call replaces what was laid before, and `setOwn({})` takes it all off. When something in it is not right, such as a `lat` of 95, it throws a `RangeError` that names it and changes nothing. A new release is read with the same data over it.
+
+**`places`** are places the release does not have.
+
+- Each needs an `id`, a `kind` and a `location`. The `id` is 1 to 200 letters, digits or signs with no spaces: `local_1` is fine. A kind the package does not know needs a `group` too.
+- Any other field of a `Place` may be given. Left out, `status` is `open`, `name` is `null` and `facts` is empty. Give `state`, such as `"NSW"`, for the `states` filter to find it.
+- Once the release has a place with that id, or the place `links` leads it to, the release's place is the one read.
+
+**`edits`** change places, the release's or your own, in the order given: of two changes to one field, the later counts.
+
+- `changes` holds fields by their names in the release. `facts`, `fact_sources` and `fact_dates` change only the entries named, and any other field is replaced whole. `null` takes a fact or field off (`name`, `osm` and `rating` become `null`).
+- A changed fact, `name`, `location`, `status` or `description` gets the source `feedback` and loses its old date, as the old ones were of the old value. Give `fact_sources` and `fact_dates` in the same edit to say otherwise.
+- `hidden: true` leaves the place out of every read, `get` included. A later edit with `hidden: false` brings it back.
+- An edit to an id that was merged changes the place it became. Hiding a merged id hides nothing, as that says nothing about the place it became.
+- An edit to a place the release does not have is kept, and counts when a later release has it.
+- An edit stays over every later release until you take it off. `released(id)` gives the release's own version, so you can tell when it has caught up.
+
+**`links`** lead one id to another: for a place the person added on this phone, from your id to the one it got in Open Camping DB. `get` and `resolveId` follow them, and so do edits. An id the release has always means the release's place.
+
+The feedback half's recent list, what people sent since the last release, can be laid over the same way:
+
+```ts
+import { dataVersionTime, type RecentList } from "@opencampingdb/ocdb-js/feedback";
+import type { OwnData, Places } from "@opencampingdb/ocdb-js/places";
+
+function ownFromRecent(places: Places, recent: RecentList): OwnData {
+  const release = dataVersionTime(places.dataVersion) ?? 0;
+  return {
+    places: recent.places
+      .filter(({ kind, standing }) => kind && standing !== "hidden" && standing !== "withdrawn")
+      .map(({ id, kind, location, name, description, fee, contacts, added }) => ({
+        id, kind: kind!, location, name, updated: added,
+        ...(description ? { description } : {}),
+        facts: { ...contacts, ...(fee === undefined ? {} : { fee }) },
+      })),
+    edits: [
+      ...recent.places.filter(({ standing }) => standing === "hidden" || standing === "withdrawn").map(({ id }) => ({ id, hidden: true })),
+      ...(recent.changes ?? [])
+        .filter(({ in_data_at }) => in_data_at === null || Date.parse(in_data_at) >= release)
+        .sort((a, b) => Date.parse(a.accepted) - Date.parse(b.accepted))
+        .map(({ place, fact, value, accepted }) => ({ id: place, changes: { facts: { [fact]: value }, fact_dates: { [fact]: value === null ? null : accepted } } })),
+    ],
+  };
+}
+```
+
+Fetch the list and work this out again after a new release swaps in, as that one has some of the changes. A place taken down stays on the list for 7 days, for apps whose release still has it: the example hides it. A `kind` newer than the package needs a `group`: leave such a place out, or give one.
+
+### When a new release swaps in
+
+By default a newer release takes the open one's place as soon as it is checked and stored, and `onUpdate` hears `updated`. To choose the moment, for example so a list does not change under a person's finger, open with `holdUpdates: true`:
+
+```ts
+const places = await openPlaces({ ...options, holdUpdates: true });
+
+// When the app goes to the background, or the person leaves the map:
+if (places.swapIn()) showPlacesAgain();
+```
+
+- A check that gets a newer release answers `ready` in place of `updated`, with `waitingVersion` naming it. Every read goes on answering from the open one.
+- `swapIn()` swaps it in at once and answers `true`, or `false` when none waits. No check or `onUpdate` follows.
+- One newer still takes the place of the one that waits.
+- When a read has found the open one damaged, the next check swaps in the release that waits, or the one it downloads, at once and answers `updated`. It answers `ready` when it swapped one in and then found a newer one, which now waits. Whatever it answers, also when it then fails, its `dataVersion` names the release that is open now.
+- The next launch opens the newer one, swapped in or not. The first download of all, with nothing to read meanwhile, opens at once.
+- While one waits it takes room: a second database on disk (about 150 MB), or with NDJSON a second release in memory.
 
 ### Reads through promises
 
