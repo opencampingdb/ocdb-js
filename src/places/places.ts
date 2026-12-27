@@ -739,8 +739,13 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
       if (limit === 0) return [];
       const o = current;
       o.search ??= new SearchIndex(searchables(o.release.places));
-      const found = o.search.search(text, searchOptions).map(({ id, ...rest }) => ({ place: o.byId.get(id)!, ...rest }));
-      return (searchOptions.includeClosed ? found : found.filter(({ place }) => place.status !== "closed")).slice(0, limit);
+      const found: FoundPlace[] = [];
+      for (const { id, ...rest } of o.search.search(text, searchOptions)) {
+        if (found.length >= limit) break;
+        const place = o.byId.get(id)!;
+        if (searchOptions.includeClosed || place.status !== "closed") found.push({ place, ...rest });
+      }
+      return found;
     },
     displayName(place) {
       return displayNameOf(place);
