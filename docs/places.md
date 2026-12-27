@@ -259,7 +259,7 @@ if (places.swapIn()) showPlacesAgain();
 - A check that gets a newer release answers `ready` in place of `updated`, with `waitingVersion` naming it. Every read goes on answering from the open one.
 - `swapIn()` swaps it in at once and answers `true`, or `false` when none waits. No check or `onUpdate` follows.
 - One newer still takes the place of the one that waits.
-- When a read has found the open one damaged, the next check swaps in the release that waits, or the one it downloads, at once and answers `updated`. If that check then fails, for example with no signal, its `dataVersion` still names the release that is open now.
+- When a read has found the open one damaged, the next check swaps in the release that waits, or the one it downloads, at once and answers `updated`. It answers `ready` when it swapped one in and then found a newer one, which now waits. Whatever it answers, also when it then fails, its `dataVersion` names the release that is open now.
 - The next launch opens the newer one, swapped in or not. The first download of all, with nothing to read meanwhile, opens at once.
 - While one waits it takes room: a second database on disk (about 150 MB), or with NDJSON a second release in memory.
 
