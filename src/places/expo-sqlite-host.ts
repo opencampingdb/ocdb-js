@@ -129,6 +129,7 @@ export function createExpoSqliteHost(fs: ExpoSqliteFileSystem, sqlite: ExpoSqlit
       const db = await connect(name);
       const conn: SqliteConnection = {
         all: (sql, params = []) => db.getAllSync<Record<string, unknown>>(sql, [...params]),
+        allAsync: (sql, params = []) => db.getAllAsync<Record<string, unknown>>(sql, [...params]),
         close: () => db.closeAsync(),
       };
       return conn;

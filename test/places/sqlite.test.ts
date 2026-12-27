@@ -774,10 +774,11 @@ describe("the SQLite backend", () => {
     return { server, release, folder, launch, many };
   }
 
-  it("downloads again a copy a read found damaged", async () => {
+  for (const how of ["at once", "through promises"]) it(`downloads again a copy a read ${how} found damaged`, async () => {
     const { server, release, folder, launch } = await damagedCopy();
     const places = await launch();
-    assert.throws(() => places.all());
+    if (how === "at once") assert.throws(() => places.all());
+    else await assert.rejects(places.async.list());
     assert.deepEqual(await places.update(), { status: "updated", dataVersion: dataVersion(1), stored: true });
     assert.deepEqual(server.requests, [MANIFEST_URL, release.databaseUrl]);
     assert.equal(places.all().length, 400);

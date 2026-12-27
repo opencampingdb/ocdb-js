@@ -1,5 +1,20 @@
-import type { Place } from "./generated.js";
+import type { Group, Kind, Place } from "./generated.js";
 import { ATTRIBUTION, displayName as displayNameOf } from "./display.js";
+import {
+  SUMMARY_COLUMNS,
+  checkFacts,
+  checkFilter,
+  countSql,
+  countsOf,
+  filterSql,
+  summaryOf,
+  withUnknown,
+  type CountOptions,
+  type Filter,
+  type ListOptions,
+  type PlaceCounts,
+  type PlaceSummary,
+} from "./filter.js";
 import { EARTH_RADIUS_KM, distanceKm } from "./grid.js";
 import {
   OpenError,
@@ -8,6 +23,7 @@ import {
   nearArgs,
   noCopy,
   shareUpdates,
+  type NearOptions,
   type NearbyPlace,
   type OpenOptions,
   type Places,
@@ -15,7 +31,7 @@ import {
   type UpdateFailure,
   type UpdateResult,
 } from "./places.js";
-import { alongRoute } from "./route.js";
+import { alongRoute, type AlongOptions, type Point, type RoutePlace } from "./route.js";
 import {
   MAX_UNPACKED_BYTES,
   ReleaseError,
@@ -30,7 +46,7 @@ import {
   type Manifest,
   type ManifestFile,
 } from "./release.js";
-import { SearchIndex, searchLimit, type Searchable } from "./search.js";
+import { SearchIndex, searchLimit, type FoundPlace, type SearchCounts, type SearchOptions, type Searchable } from "./search.js";
 import type { ReleaseStorage } from "./storage.js";
 
 /** The database layouts (`layout_version`) this package reads. A release of any other layout is refused. */
@@ -47,8 +63,10 @@ export type SqlValue = string | number | null;
 
 /** A connection to one database file, open for reading. */
 export interface SqliteConnection {
-  /** Every row a query answers, as objects keyed by column name. Queries are short, so this is synchronous. */
+  /** Every row a query answers, as objects keyed by column name. */
   all(sql: string, params?: readonly SqlValue[]): Record<string, unknown>[];
+  /** The same, off the JavaScript thread, for `Places.async`. Without it, those calls read through `all`. */
+  allAsync?(sql: string, params?: readonly SqlValue[]): Promise<Record<string, unknown>[]>;
   /** Closes the connection. */
   close(): Promise<void>;
 }
@@ -279,6 +297,10 @@ interface Open {
   size?: number;
   all?: readonly Place[];
   search?: SearchIndex;
+  /** The words being read for `search`. */
+  indexing?: Promise<SearchIndex>;
+  /** The reads through promises that are not done yet. The connection closes only after them. */
+  reading: Set<Promise<unknown>>;
 }
 
 /** The longitude and latitude boxes a circle fits in: two when it crosses longitude 180. */
@@ -300,22 +322,62 @@ export function boxes(lat: number, lon: number, radiusKm: number): Array<[south:
   return [[south, west, north, east]];
 }
 
-/** Each place in the boxes around a circle: every one in the circle, and some that are not. A place on longitude 180 can come twice. */
-function* locate(conn: SqliteConnection, lat: number, lon: number, radiusKm: number, kinds: Iterable<string> | null | undefined, groups: Iterable<string> | null | undefined) {
+type Row = Record<string, unknown>;
+
+/**
+ * A read of the database, which yields each query it needs and takes back its
+ * rows. So one piece of code reads at once or through promises: see `reads`.
+ */
+type Read<T> = Generator<{ sql: string; values: SqlValue[] }, T, Row[]>;
+
+/** The places in the boxes around a circle: every one in the circle, and some that are not. A place on longitude 180 can come twice. */
+function* locate({ lat, lon }: Point, radiusKm: number, { kinds, groups }: Filter): Read<Array<{ id: string; location: Point }>> {
   let sql = `SELECT id, lat, lon FROM places WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?`;
   const wanted: string[] = [];
   for (const [column, values] of [["kind", kinds], ['"group"', groups]] as const) {
     if (!values) continue;
-    const list = [...values];
     // With `+`, SQLite looks by position. It would otherwise read every place of the kind, which is quicker only for a wide circle.
-    sql += ` AND ${radiusKm < 300 ? "+" : ""}${column} IN (${list.map(() => "?").join(", ")})`;
-    wanted.push(...list);
+    sql += ` AND ${radiusKm < 300 ? "+" : ""}${column} IN (${[...values].map(() => "?").join(", ")})`;
+    wanted.push(...values);
   }
+  const found: Array<{ id: string; location: Point }> = [];
   for (const [south, west, north, east] of boxes(lat, lon, radiusKm)) {
-    for (const row of conn.all(sql, [south, north, west, east, ...wanted])) {
-      if (typeof row.lat === "number" && typeof row.lon === "number" && typeof row.id === "string") yield { id: row.id, location: { lat: row.lat, lon: row.lon } };
+    for (const row of yield { sql, values: [south, north, west, east, ...wanted] }) {
+      if (typeof row.lat === "number" && typeof row.lon === "number" && typeof row.id === "string") found.push({ id: row.id, location: { lat: row.lat, lon: row.lon } });
     }
   }
+  return found;
+}
+
+function parse(record: unknown): Place {
+  if (typeof record !== "string") throw new ReleaseError("parse", "a place has no record");
+  return JSON.parse(record) as Place;
+}
+
+/** The most places one query reads the records of. */
+const RECORDS = 1000;
+
+/** The first `limit` of the places found that pass the filter. One whose record cannot be read, which no release should hold, is passed over. */
+function* readable<T extends { id: string }>(found: readonly T[], limit: number, filter: Filter): Read<Array<Omit<T, "id"> & { place: Place }>> {
+  const { sql, values } = filterSql(filter);
+  const out: Array<Omit<T, "id"> & { place: Place }> = [];
+  // More at a time where few pass, so a filter that leaves out most places takes few queries.
+  for (let at = 0, size = Math.min(limit, RECORDS); at < found.length && out.length < limit; at += size, size = Math.min(size * 2, RECORDS)) {
+    const some = found.slice(at, at + size);
+    const rows = yield { sql: `SELECT id, record FROM places WHERE id IN (SELECT value FROM json_each(?)) AND ${sql}`, values: [JSON.stringify(some.map(({ id }) => id)), ...values] };
+    const records = new Map(rows.map((row) => [row.id, row.record]));
+    for (const { id, ...rest } of some) {
+      if (out.length >= limit) break;
+      let place: Place | null;
+      try {
+        place = parse(records.get(id));
+      } catch {
+        continue;
+      }
+      if (typeof place?.id === "string") out.push({ place, ...rest });
+    }
+  }
+  return out;
 }
 
 /** The rows that hold what they should, as every release's do. A damaged one is left out. */
@@ -324,22 +386,99 @@ const READABLE = `CASE typeof(record) WHEN 'text' THEN json_valid(record) ELSE 0
 
 const OUT_OF_ORDER = "database disk image is malformed: its rows are out of order";
 
-/** What every place is searched by. SQLite finds the few texts wanted in each record: parsing every record takes many times as long. */
-function* searchables(conn: SqliteConnection): Generator<Searchable> {
+/** Reads what every place is searched by. SQLite finds the few texts wanted in each record: parsing every record takes many times as long. */
+function* indexed(): Read<SearchIndex> {
   const sql = `SELECT id, kind, "group", lat, lon, name, json_extract(record, '$.label.text') AS label, json_extract(record, '$.facts.address.suburb') AS suburb,
       json_extract(record, '$.facts.locality.name') AS town, json_extract(record, '$.facts.address.state') AS state
     FROM places WHERE id > ? AND ${READABLE} ORDER BY id LIMIT 5000`;
+  const index = new SearchIndex();
   for (let last = ""; ; ) {
     // Some at a time, so the rows are not all in memory at once.
-    const rows = conn.all(sql, [last]) as unknown as Searchable[];
-    yield* rows;
+    const rows = (yield { sql, values: [last] }) as unknown as Searchable[];
+    index.add(rows);
     const next = rows[rows.length - 1];
-    if (!next) return;
+    if (!next) return index;
     // A damaged file can answer rows out of order, which would never end.
     if (next.id <= last) throw new Error(OUT_OF_ORDER);
     last = next.id;
   }
 }
+
+/** The reads of `Places`, over one release. */
+const reads = {
+  *get(id: string): Read<Place | undefined> {
+    const [row] = yield {
+      sql: `SELECT record FROM places WHERE id = coalesce((SELECT id FROM places WHERE id = ?), (SELECT merged_into FROM merged WHERE id = ?))`,
+      values: [id, id],
+    };
+    return row ? parse(row.record) : undefined;
+  },
+  *near(lat: number, lon: number, options: NearOptions = {}): Read<NearbyPlace[]> {
+    const { radiusKm, limit } = nearArgs(lat, lon, options);
+    const filter = checkFilter(options, "near");
+    if (limit === 0 || filter.kinds?.size === 0 || filter.groups?.size === 0) return [];
+    const found: Array<{ id: string; distanceKm: number }> = [];
+    for (const { id, location } of yield* locate({ lat, lon }, radiusKm, filter)) {
+      const d = distanceKm(lat, lon, location.lat, location.lon);
+      if (d <= radiusKm) found.push({ id, distanceKm: d });
+    }
+    // Sorted on ids and distances alone, so few records are read beyond those of the places returned.
+    found.sort((a, b) => a.distanceKm - b.distanceKm || (a.id < b.id ? -1 : 1));
+    // Two boxes never overlap, but a place on longitude 180 can be read from both, and then comes twice in a row.
+    return yield* readable(found.filter((hit, i) => hit.id !== found[i - 1]?.id), limit, filter);
+  },
+  *along(route: readonly Point[], options: AlongOptions = {}): Read<RoutePlace[]> {
+    const filter = checkFilter(options, "along");
+    const reading = alongRoute(route, options);
+    let step = reading.next();
+    while (!step.done) step = reading.next(yield* locate(step.value.centre, step.value.radiusKm, filter));
+    return yield* readable(step.value.found, step.value.limit, filter);
+  },
+  *list(options: ListOptions = {}): Read<PlaceSummary[]> {
+    const { sql, values } = filterSql(checkFilter(options, "list"));
+    return (yield { sql: `SELECT ${SUMMARY_COLUMNS} FROM places WHERE ${sql} ORDER BY id`, values }).map(summaryOf);
+  },
+  *count(options: CountOptions = {}): Read<PlaceCounts> {
+    const facts = checkFacts(options.facts);
+    const filter = checkFilter(options, "count");
+    const { sql, values } = filterSql(filter);
+    const rows = yield { sql: countSql(facts, sql), values };
+    const lenient = withUnknown(filter);
+    return countsOf(rows, facts, lenient && (yield* howMany(lenient)));
+  },
+};
+
+/** How many places pass the filter, of those with `ids` when given. */
+function* howMany(filter: Filter, ids?: readonly string[]): Read<number> {
+  const { sql, values } = filterSql(filter);
+  const [row] = yield { sql: `SELECT count(*) AS n FROM places WHERE ${ids ? "id IN (SELECT value FROM json_each(?)) AND " : ""}${sql}`, values: ids ? [JSON.stringify(ids), ...values] : values };
+  return Number(row?.n ?? 0);
+}
+
+type Search<T> = (index: SearchIndex) => Read<T>;
+
+/** The reads that look through the words of a release. The options are checked first, as reading the words takes a while. */
+const searches = {
+  /** Null when the options leave nothing to find. */
+  search(text: string, options: SearchOptions = {}): Search<FoundPlace[]> | null {
+    const limit = searchLimit(options);
+    const filter = checkFilter(options, "search");
+    if (limit === 0) return null;
+    const { kinds, groups, bounds } = filter;
+    // A copy, as the app may change its own while the words are read.
+    const wanted = { near: options.near && { ...options.near }, bounds, kinds: kinds ? ([...kinds] as Kind[]) : undefined, groups: groups ? ([...groups] as Group[]) : undefined };
+    return (index) => readable(index.search(text, wanted), limit, filter);
+  },
+  countSearch(text: string, options: SearchOptions = {}): Search<SearchCounts> {
+    const filter = checkFilter(options, "countSearch");
+    return function* (index) {
+      const ids = index.search(text, { bounds: filter.bounds }).map(({ id }) => id);
+      if (ids.length === 0) return { total: 0, hidden: 0 };
+      const total = yield* howMany(filter, ids);
+      return { total, hidden: (yield* howMany(checkFilter({ includeClosed: filter.includeClosed }, "countSearch"), ids)) - total };
+    };
+  },
+};
 
 class Stop extends Error {
   constructor(
@@ -386,8 +525,9 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   async function openOnce(file: string, source: ReleaseInfo["source"]): Promise<Open> {
     const conn = await host.open(file);
     try {
-      const opened: Open = { conn, file, release: releaseRow(conn), source };
+      const opened: Open = { conn, file, release: releaseRow(conn), source, reading: new Set() };
       opened.conn = {
+        ...(conn.allAsync ? { allAsync: (sql, params) => conn.allAsync!(sql, params) } : {}),
         all(sql, params) {
           try {
             return conn.all(sql, params);
@@ -830,6 +970,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
         storageError = message(error);
       }
       if (previous) {
+        while (previous.reading.size > 0) await Promise.allSettled(previous.reading);
         await previous.conn.close().catch(() => {});
         // Kept when the pointer still names it, for the next launch: not when that one was not stored
         // either, unless the pointer names it all the same (its write took effect and then failed) or cannot be read.
@@ -874,26 +1015,55 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   await tidy([opened.file]);
   const now = () => current ?? opened;
 
-  function parse(record: unknown): Place {
-    if (typeof record !== "string") throw new ReleaseError("parse", "a place has no record");
-    return JSON.parse(record) as Place;
+  /** Runs a read at once. */
+  function run<T>(o: Open, reading: Read<T>): T {
+    try {
+      let step = reading.next();
+      while (!step.done) step = reading.next(o.conn.all(step.value.sql, step.value.values));
+      return step.value;
+    } catch (error) {
+      if (isDamage(error)) noteDamage(o);
+      throw error;
+    }
   }
 
-  /** The first `limit` of the places found, without the closed ones unless asked for. One whose record cannot be read, which no release should hold, is passed over. */
-  function readable<T extends { id: string }>(o: Open, found: Iterable<T>, limit: number, includeClosed = false): Array<Omit<T, "id"> & { place: Place }> {
-    const out: Array<Omit<T, "id"> & { place: Place }> = [];
-    for (const { id, ...rest } of found) {
-      if (out.length >= limit) break;
-      const record = o.conn.all("SELECT record FROM places WHERE id = ?", [id])[0]?.record;
-      let place: Place | null;
+  /** Runs a read through promises. The release stays open until it is done, though an update moves on to another meanwhile. */
+  function runAsync<T>(o: Open, reading: Read<T>): Promise<T> {
+    const running = (async () => {
       try {
-        place = parse(record);
-      } catch {
-        continue;
+        let step = reading.next();
+        while (!step.done) {
+          const { sql, values } = step.value;
+          step = reading.next(o.conn.allAsync ? await o.conn.allAsync(sql, values) : o.conn.all(sql, values));
+        }
+        return step.value;
+      } catch (error) {
+        if (isDamage(error)) noteDamage(o);
+        throw error;
       }
-      if (typeof place?.id === "string" && (includeClosed || place.status !== "closed")) out.push({ place, ...rest });
-    }
-    return out;
+    })();
+    o.reading.add(running);
+    const done = () => void o.reading.delete(running);
+    running.then(done, done);
+    return running;
+  }
+
+  const searchIndex = (o: Open) => (o.search ??= run(o, indexed()));
+
+  /** The words of a release, read once however many searches wait for them. */
+  async function searchIndexAsync(o: Open): Promise<SearchIndex> {
+    if (o.search) return o.search;
+    o.indexing ??= runAsync(o, indexed()).finally(() => delete o.indexing);
+    return (o.search ??= await o.indexing);
+  }
+
+  /** Runs a search through promises, holding the release open while its words are read too. */
+  function searchAsync<T>(o: Open, search: Search<T>): Promise<T> {
+    const running = searchIndexAsync(o).then((index) => runAsync(o, search(index)));
+    o.reading.add(running);
+    const done = () => void o.reading.delete(running);
+    running.then(done, done);
+    return running;
   }
 
   const places: Places = {
@@ -930,43 +1100,32 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       const row = conn.all("SELECT m.merged_into AS id FROM merged m JOIN places p ON p.id = m.merged_into WHERE m.id = ?", [id])[0];
       return typeof row?.id === "string" ? row.id : undefined;
     },
-    get(id) {
-      const resolved = places.resolveId(id);
-      if (resolved === undefined) return undefined;
-      const row = now().conn.all("SELECT record FROM places WHERE id = ?", [resolved])[0];
-      return row ? parse(row.record) : undefined;
-    },
-    near(lat, lon, nearOptions = {}) {
-      const { radiusKm, limit, kinds, groups } = nearArgs(lat, lon, nearOptions);
-      if (limit === 0 || kinds?.size === 0 || groups?.size === 0) return [];
+    get: (...args) => run(now(), reads.get(...args)),
+    near: (...args) => run(now(), reads.near(...args)),
+    along: (...args) => run(now(), reads.along(...args)),
+    list: (...args) => run(now(), reads.list(...args)),
+    count: (...args) => run(now(), reads.count(...args)),
+    search(text, searchOptions) {
       const o = now();
-      const found: Array<{ id: string; distanceKm: number }> = [];
-      for (const { id, location } of locate(o.conn, lat, lon, radiusKm, kinds, groups)) {
-        const d = distanceKm(lat, lon, location.lat, location.lon);
-        if (d <= radiusKm) found.push({ id, distanceKm: d });
-      }
-      // Sorted on ids and distances alone, so only the records of the places returned are read.
-      found.sort((a, b) => a.distanceKm - b.distanceKm || (a.id < b.id ? -1 : 1));
-      // Two boxes never overlap, but a place on longitude 180 can be read from both, and then comes twice in a row.
-      return readable(o, found.filter((hit, i) => hit.id !== found[i - 1]?.id), limit, nearOptions.includeClosed);
+      const search = searches.search(text, searchOptions);
+      return search ? run(o, search(searchIndex(o))) : [];
     },
-    along(route, alongOptions = {}) {
+    countSearch(text, searchOptions) {
       const o = now();
-      const { kinds, groups } = alongOptions;
-      const { found, limit } = alongRoute(route, alongOptions, (centre, radiusKm) => locate(o.conn, centre.lat, centre.lon, radiusKm, kinds, groups));
-      return readable(o, found, limit, alongOptions.includeClosed);
+      const search = searches.countSearch(text, searchOptions);
+      return run(o, search(searchIndex(o)));
     },
-    search(text, searchOptions = {}) {
-      const limit = searchLimit(searchOptions);
-      if (limit === 0) return [];
-      const o = now();
-      try {
-        o.search ??= new SearchIndex(searchables(o.conn));
-      } catch (error) {
-        if (isDamage(error)) noteDamage(o);
-        throw error;
-      }
-      return readable(o, o.search.search(text, searchOptions), limit, searchOptions.includeClosed);
+    async: {
+      get: (...args) => runAsync(now(), reads.get(...args)),
+      near: (...args) => runAsync(now(), reads.near(...args)),
+      along: (...args) => runAsync(now(), reads.along(...args)),
+      list: (...args) => runAsync(now(), reads.list(...args)),
+      count: (...args) => runAsync(now(), reads.count(...args)),
+      async search(text, searchOptions) {
+        const search = searches.search(text, searchOptions);
+        return search ? searchAsync(now(), search) : [];
+      },
+      countSearch: async (text, searchOptions) => searchAsync(now(), searches.countSearch(text, searchOptions)),
     },
     displayName(place) {
       return displayNameOf(place);

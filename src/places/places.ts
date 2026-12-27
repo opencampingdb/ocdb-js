@@ -1,5 +1,17 @@
 import type { Group, Kind, Place } from "./generated.js";
 import { ATTRIBUTION, displayName as displayNameOf, type DisplayName } from "./display.js";
+import {
+  checkFacts,
+  checkFilter,
+  countPlaces,
+  matches,
+  summary,
+  type CountOptions,
+  type Filter,
+  type ListOptions,
+  type PlaceCounts,
+  type PlaceSummary,
+} from "./filter.js";
 import { Grid, distanceKm } from "./grid.js";
 import {
   ReleaseError,
@@ -21,10 +33,11 @@ import {
   type ReleaseProblem,
 } from "./release.js";
 import { alongRoute, type AlongOptions, type Point, type RoutePlace } from "./route.js";
-import { SearchIndex, searchLimit, type FoundPlace, type SearchOptions, type Searchable } from "./search.js";
+import { SearchIndex, searchLimit, type FoundPlace, type SearchCounts, type SearchOptions, type Searchable } from "./search.js";
 import type { Sha256 } from "./sha256.js";
 import { openSqlitePlaces, type SqliteHost } from "./sqlite.js";
 import { memoryStorage, type ReleaseStorage } from "./storage.js";
+import type { Where } from "./where.js";
 
 /** Where the data repository publishes the newest release's manifest. */
 export const DEFAULT_MANIFEST_URL = "https://github.com/opencampingdb/data/releases/latest/download/manifest.json";
@@ -159,6 +172,8 @@ export interface NearOptions {
   kinds?: readonly Kind[] | undefined;
   /** Only these groups, such as `overnight` for places to stay. */
   groups?: readonly Group[] | undefined;
+  /** Only places that pass these filters, such as `{ cost: "free" }`. */
+  where?: Where | undefined;
   /** The most places to return, nearest first. Defaults to 50. */
   limit?: number | undefined;
   /** Whether to include places whose `status` is `closed`. Defaults to false. */
@@ -183,6 +198,11 @@ export interface ReleaseInfo {
   /** Where the open copy came from. */
   source: "download" | "storage" | "bundled";
 }
+
+/** See `Places.async`. */
+export type AsyncReads = {
+  [K in "get" | "near" | "along" | "search" | "countSearch" | "list" | "count"]: (...args: Parameters<Places[K]>) => Promise<ReturnType<Places[K]>>;
+};
 
 /** An open release. `update()` swaps in a newer one in place. */
 export interface Places {
@@ -223,8 +243,24 @@ export interface Places {
    * can take a few seconds on a phone. Later searches are quick.
    */
   search(text: string, options?: SearchOptions): FoundPlace[];
+  /** How many places a search matches, and how many more its filters hide. `near` and `limit` change nothing here. */
+  countSearch(text: string, options?: SearchOptions): SearchCounts;
+  /**
+   * Every place the options let through, in brief and by id, for a map or a
+   * list: of the whole release unless `bounds` or a filter narrows it.
+   */
+  list(options?: ListOptions): PlaceSummary[];
+  /** How many places the options let through, by kind and by the answers to `facts`, and how many more only do not say. */
+  count(options?: CountOptions): PlaceCounts;
+  /**
+   * The same reads, answered through a promise. With the SQLite backend they
+   * read the database off the JavaScript thread where the host can, as
+   * `expoSqliteDatabase()` does, so a read of many places does not hold up
+   * the app. Each answers from the release open when it was called.
+   */
+  readonly async: AsyncReads;
   /** The place's name, else its Label, else its kind's label. */
-  displayName(place: Place): DisplayName;
+  displayName(place: Place | PlaceSummary): DisplayName;
   /** The result of the last finished check, including the download `openPlaces` waited for and the check it started, or null before one finishes. */
   readonly lastUpdate: UpdateResult | null;
   /**
@@ -278,6 +314,7 @@ interface Open {
   byId: Map<string, Place>;
   grid: Grid;
   search?: SearchIndex;
+  hasStates?: boolean;
 }
 
 function index(release: LoadedRelease, source: ReleaseInfo["source"]): Open {
@@ -322,9 +359,7 @@ export function nearArgs(lat: number, lon: number, options: NearOptions) {
   const limit = options.limit ?? 50;
   if (!(radiusKm >= 0) || !Number.isFinite(radiusKm)) throw new RangeError("near: radiusKm must be a number 0 or more");
   if (!Number.isInteger(limit) || limit < 0) throw new RangeError("near: limit must be a whole number 0 or more");
-  const kinds = options.kinds ? new Set<string>(options.kinds) : null;
-  const groups = options.groups ? new Set<string>(options.groups) : null;
-  return { radiusKm, limit, kinds, groups };
+  return { radiusKm, limit };
 }
 
 /** The nearest `limit` places, nearest first, by id where two are as near. */
@@ -677,6 +712,18 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
     return lastUpdate;
   }
 
+  const searchIndex = (o: Open) => (o.search ??= new SearchIndex().add(searchables(o.release.places)));
+
+  /** The options once checked, refusing `states` where the release does not say which state a place is in. */
+  function filterOf(options: ListOptions, call: string): Filter {
+    const filter = checkFilter(options, call);
+    if (filter.where.states?.size) {
+      current.hasStates ??= current.release.places.some((place) => typeof place.state === "string");
+      if (!current.hasStates) throw new Error(`${call}: this release's places.ndjson does not give each place's state, so where.states needs the SQLite backend`);
+    }
+    return filter;
+  }
+
   const places: Places = {
     get info() {
       const m = current.release.manifest;
@@ -711,41 +758,76 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
       return resolved === undefined ? undefined : current.byId.get(resolved);
     },
     near(lat, lon, nearOptions = {}) {
-      const { radiusKm, limit, kinds, groups } = nearArgs(lat, lon, nearOptions);
+      const { radiusKm, limit } = nearArgs(lat, lon, nearOptions);
+      const filter = filterOf(nearOptions, "near");
       const found: NearbyPlace[] = [];
       for (const place of current.grid.candidates(lat, lon, radiusKm)) {
-        if (kinds && !kinds.has(place.kind)) continue;
-        if (groups && !groups.has(place.group)) continue;
-        if (!nearOptions.includeClosed && place.status === "closed") continue;
         const d = distanceKm(lat, lon, place.location.lat, place.location.lon);
-        if (d <= radiusKm) found.push({ place, distanceKm: d });
+        if (d <= radiusKm && matches(place, filter)) found.push({ place, distanceKm: d });
       }
       return nearest(found, limit);
     },
     along(route, alongOptions = {}) {
       const { byId, grid } = current;
-      const kinds = alongOptions.kinds ? new Set<string>(alongOptions.kinds) : null;
-      const groups = alongOptions.groups ? new Set<string>(alongOptions.groups) : null;
-      function* locate(centre: Point, radiusKm: number) {
-        for (const place of grid.candidates(centre.lat, centre.lon, radiusKm)) {
-          if ((!kinds || kinds.has(place.kind)) && (!groups || groups.has(place.group)) && (alongOptions.includeClosed || place.status !== "closed")) yield place;
-        }
+      const filter = filterOf(alongOptions, "along");
+      const reading = alongRoute(route, alongOptions);
+      let step = reading.next();
+      while (!step.done) {
+        const { centre, radiusKm } = step.value;
+        step = reading.next(grid.candidates(centre.lat, centre.lon, radiusKm));
       }
-      const { found, limit } = alongRoute(route, alongOptions, locate);
-      return found.slice(0, limit).map(({ id, ...nearest }) => ({ place: byId.get(id)!, ...nearest }));
+      const { found, limit } = step.value;
+      const out: RoutePlace[] = [];
+      for (const { id, ...nearest } of found) {
+        if (out.length >= limit) break;
+        const place = byId.get(id)!;
+        if (matches(place, filter)) out.push({ place, ...nearest });
+      }
+      return out;
     },
     search(text, searchOptions = {}) {
       const limit = searchLimit(searchOptions);
-      if (limit === 0) return [];
-      const o = current;
-      o.search ??= new SearchIndex(searchables(o.release.places));
+      const filter = filterOf(searchOptions, "search");
       const found: FoundPlace[] = [];
-      for (const { id, ...rest } of o.search.search(text, searchOptions)) {
+      if (limit === 0) return found;
+      const o = current;
+      for (const { id, ...rest } of searchIndex(o).search(text, searchOptions)) {
         if (found.length >= limit) break;
         const place = o.byId.get(id)!;
-        if (searchOptions.includeClosed || place.status !== "closed") found.push({ place, ...rest });
+        if (matches(place, filter)) found.push({ place, ...rest });
       }
       return found;
+    },
+    countSearch(text, searchOptions = {}) {
+      const filter = filterOf(searchOptions, "countSearch");
+      const everything = filterOf({ includeClosed: filter.includeClosed }, "countSearch");
+      const o = current;
+      const counts: SearchCounts = { total: 0, hidden: 0 };
+      for (const { id } of searchIndex(o).search(text, { bounds: filter.bounds })) {
+        const place = o.byId.get(id)!;
+        if (matches(place, filter)) counts.total++;
+        else if (matches(place, everything)) counts.hidden++;
+      }
+      return counts;
+    },
+    list(listOptions = {}) {
+      const filter = filterOf(listOptions, "list");
+      const found = current.release.places.filter((place) => matches(place, filter));
+      return found.sort((a, b) => (a.id < b.id ? -1 : 1)).map(summary);
+    },
+    count(countOptions = {}) {
+      const facts = checkFacts(countOptions.facts);
+      return countPlaces(current.release.places, filterOf(countOptions, "count"), facts);
+    },
+    // The release is in memory, so there is nothing to wait for.
+    async: {
+      get: async (...args) => places.get(...args),
+      near: async (...args) => places.near(...args),
+      along: async (...args) => places.along(...args),
+      search: async (...args) => places.search(...args),
+      countSearch: async (...args) => places.countSearch(...args),
+      list: async (...args) => places.list(...args),
+      count: async (...args) => places.count(...args),
     },
     displayName(place) {
       return displayNameOf(place);

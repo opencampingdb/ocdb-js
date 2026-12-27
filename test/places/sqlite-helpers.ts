@@ -61,13 +61,15 @@ export function buildDatabase(path: string, manifest: Record<string, any>, place
       manifest.licence,
       manifest.attribution,
     );
-    const insert = db.prepare("INSERT INTO places VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)");
+    const insert = db.prepare("INSERT INTO places VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)");
+    db.exec("BEGIN");
     for (const p of [...places].sort((a, b) => ((a.id as string) < (b.id as string) ? -1 : 1))) {
       const location = p.location as { lat: number; lon: number };
-      insert.run(...([p.id, p.name ?? null, p.kind, p.group, location.lat, location.lon, p.status ?? "open", p.updated ?? "2026-11-01T00:00:00Z", JSON.stringify(p)] as SqlValue[]));
+      insert.run(...([p.id, p.name ?? null, p.kind, p.group, location.lat, location.lon, p.status ?? "open", p.state ?? null, p.standing ?? null, p.updated ?? "2026-11-01T00:00:00Z", JSON.stringify(p)] as SqlValue[]));
     }
     const insertMerged = db.prepare("INSERT INTO merged VALUES (?, ?)");
     for (const m of merged) insertMerged.run(m.id as string, m.merged_into as string);
+    db.exec("COMMIT");
     db.exec(INDEXES);
     db.exec(`PRAGMA user_version = ${layout}`);
   } finally {
@@ -175,7 +177,7 @@ export interface HostLog {
  * Expo one in tests. Downloads go through the given fetch, so the fake
  * server serves them.
  */
-export function nodeSqliteHost(folder: string, fetch: FetchLike, options: { bundled?: SqliteRelease; failApply?: boolean; failPointer?: boolean | (() => boolean); failOpen?: (file: string) => boolean } = {}): SqliteHost & { log: HostLog } {
+export function nodeSqliteHost(folder: string, fetch: FetchLike, options: { bundled?: SqliteRelease; failApply?: boolean; failPointer?: boolean | (() => boolean); failOpen?: (file: string) => boolean; beforeAsync?: () => Promise<void> } = {}): SqliteHost & { log: HostLog } {
   const files = nodeFileStorage(folder);
   const log: HostLog = { applied: [], downloads: [] };
   const path = (file: string) => {
@@ -196,6 +198,10 @@ export function nodeSqliteHost(folder: string, fetch: FetchLike, options: { bund
       const db = new DatabaseSync(path(file), { readOnly: true });
       return {
         all: (sql: string, params: readonly SqlValue[] = []) => db.prepare(sql).all(...params),
+        allAsync: async (sql: string, params: readonly SqlValue[] = []) => {
+          await options.beforeAsync?.();
+          return db.prepare(sql).all(...params);
+        },
         close: async () => db.close(),
       };
     },
