@@ -114,7 +114,7 @@ export function filterSql({ bounds, kinds, groups, where, includeClosed }: Filte
   for (const [column, wanted] of [["kind", kinds], ['"group"', groups]] as const) {
     if (!wanted) continue;
     // With `+`, SQLite looks by position. It would otherwise read every place of the kind, which is quicker only for a tall box.
-    all.push(`${bounds && bounds.north - bounds.south < 5 ? "+" : ""}${column} IN (SELECT value FROM json_each(?))`);
+    all.push(`${bounds && bounds.north - bounds.south < 1 ? "+" : ""}${column} IN (SELECT value FROM json_each(?))`);
     values.push(JSON.stringify([...wanted]));
   }
   if (bounds) {
