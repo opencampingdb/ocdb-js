@@ -879,8 +879,8 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
     return JSON.parse(record) as Place;
   }
 
-  /** The first `limit` of the places found. One whose record cannot be read, which no release should hold, is passed over. */
-  function readable<T extends { id: string }>(o: Open, found: Iterable<T>, limit: number): Array<Omit<T, "id"> & { place: Place }> {
+  /** The first `limit` of the places found, without the closed ones unless asked for. One whose record cannot be read, which no release should hold, is passed over. */
+  function readable<T extends { id: string }>(o: Open, found: Iterable<T>, limit: number, includeClosed = false): Array<Omit<T, "id"> & { place: Place }> {
     const out: Array<Omit<T, "id"> & { place: Place }> = [];
     for (const { id, ...rest } of found) {
       if (out.length >= limit) break;
@@ -891,7 +891,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       } catch {
         continue;
       }
-      if (typeof place?.id === "string") out.push({ place, ...rest });
+      if (typeof place?.id === "string" && (includeClosed || place.status !== "closed")) out.push({ place, ...rest });
     }
     return out;
   }
@@ -948,13 +948,13 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       // Sorted on ids and distances alone, so only the records of the places returned are read.
       found.sort((a, b) => a.distanceKm - b.distanceKm || (a.id < b.id ? -1 : 1));
       // Two boxes never overlap, but a place on longitude 180 can be read from both, and then comes twice in a row.
-      return readable(o, found.filter((hit, i) => hit.id !== found[i - 1]?.id), limit);
+      return readable(o, found.filter((hit, i) => hit.id !== found[i - 1]?.id), limit, nearOptions.includeClosed);
     },
     along(route, alongOptions = {}) {
       const o = now();
       const { kinds, groups } = alongOptions;
       const { found, limit } = alongRoute(route, alongOptions, (centre, radiusKm) => locate(o.conn, centre.lat, centre.lon, radiusKm, kinds, groups));
-      return readable(o, found, limit);
+      return readable(o, found, limit, alongOptions.includeClosed);
     },
     search(text, searchOptions = {}) {
       const limit = searchLimit(searchOptions);
@@ -966,7 +966,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
         if (isDamage(error)) noteDamage(o);
         throw error;
       }
-      return readable(o, o.search.search(text, searchOptions), limit);
+      return readable(o, o.search.search(text, searchOptions), limit, searchOptions.includeClosed);
     },
     displayName(place) {
       return displayNameOf(place);

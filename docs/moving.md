@@ -10,7 +10,7 @@
 | `@opencampingdb/places/expo-sqlite` | `@opencampingdb/ocdb-js/places/expo-sqlite` |
 | `@opencampingdb/feedback` | `@opencampingdb/ocdb-js/feedback` |
 
-Only the names of the imports change. 0.2.0 holds the code of `@opencampingdb/places` 0.4.3 and `@opencampingdb/feedback` 0.48.3, the last version of each, with the same calls, options and answers. Later versions add to that.
+Only the names of the imports change. 0.2.0 holds the code of `@opencampingdb/places` 0.4.3 and `@opencampingdb/feedback` 0.48.3, the last version of each, with the same calls, options and answers. Later versions add to that, and change one default: from 0.3.0, `near`, `search` and `along` leave out places whose `status` is `closed`. An app that shows those passes [`includeClosed: true`](places.md#places).
 
 The last versions of the two packages also correct `ATTRIBUTION`. It is now the full line the data's licences ask for:
 

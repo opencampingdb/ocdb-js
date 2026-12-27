@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, it } from "vitest";
-import { openPlaces, type AlongOptions, type Places, type Point, type SearchOptions } from "../../src/places/index.js";
+import { openPlaces, type AlongOptions, type NearOptions, type Places, type Point, type SearchOptions } from "../../src/places/index.js";
 import { ID, MANIFEST_URL, fakeServer, fixturePlaces, makeRelease } from "./helpers.js";
 import { makeSqliteRelease, nodeSqliteHost, publish, removeTemporaryFolders, temporaryFolder } from "./sqlite-helpers.js";
 
@@ -100,6 +100,21 @@ for (const [backend, open] of [
           assert.ok(Math.abs(one.alongKm - wanted[i]!.alongKm) < 0.02, `${what} ${one.place.id}`);
         }
       }
+    });
+
+    it("leaves out closed places near a point unless asked for them", async () => {
+      const status: Record<string, string> = { [ID.namedCamp]: "closed", [ID.labelled]: "reported_closed", [ID.toilet]: "temporarily_closed" };
+      const { places } = await open(fixturePlaces().map((place) => ({ ...place, status: status[place.id as string] ?? place.status })));
+      const near = (options: NearOptions) => places.near(-35, 149, { radiusKm: 5, ...options }).map(({ place }) => place.id);
+      const shown = [ID.labelled, ID.toilet, ID.unknownKind];
+      assert.deepEqual(near({}), shown);
+      assert.deepEqual(near({ includeClosed: false, limit: 1 }), [ID.labelled]);
+      assert.deepEqual(near({ includeClosed: true }), [ID.namedCamp, ...shown]);
+      assert.deepEqual(near({ includeClosed: true, limit: 1 }), [ID.namedCamp]);
+      assert.equal(places.get(ID.namedCamp)?.status, "closed");
+      assert.equal(places.resolveId(ID.namedCamp), ID.namedCamp);
+      assert.equal(places.size, 8);
+      assert.equal(places.all().length, 8);
     });
 
     it("refuses what is not a route", async () => {

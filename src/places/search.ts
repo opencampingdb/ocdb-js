@@ -12,6 +12,8 @@ export interface SearchOptions {
   groups?: readonly Group[] | undefined;
   /** The most places to return, best match first. Defaults to 20. */
   limit?: number | undefined;
+  /** Whether to include places whose `status` is `closed`. Defaults to false. */
+  includeClosed?: boolean | undefined;
 }
 
 /** A place a search found. */

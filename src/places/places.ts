@@ -161,6 +161,8 @@ export interface NearOptions {
   groups?: readonly Group[] | undefined;
   /** The most places to return, nearest first. Defaults to 50. */
   limit?: number | undefined;
+  /** Whether to include places whose `status` is `closed`. Defaults to false. */
+  includeClosed?: boolean | undefined;
 }
 
 export interface NearbyPlace {
@@ -714,6 +716,7 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
       for (const place of current.grid.candidates(lat, lon, radiusKm)) {
         if (kinds && !kinds.has(place.kind)) continue;
         if (groups && !groups.has(place.group)) continue;
+        if (!nearOptions.includeClosed && place.status === "closed") continue;
         const d = distanceKm(lat, lon, place.location.lat, place.location.lon);
         if (d <= radiusKm) found.push({ place, distanceKm: d });
       }
@@ -725,7 +728,7 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
       const groups = alongOptions.groups ? new Set<string>(alongOptions.groups) : null;
       function* locate(centre: Point, radiusKm: number) {
         for (const place of grid.candidates(centre.lat, centre.lon, radiusKm)) {
-          if ((!kinds || kinds.has(place.kind)) && (!groups || groups.has(place.group))) yield place;
+          if ((!kinds || kinds.has(place.kind)) && (!groups || groups.has(place.group)) && (alongOptions.includeClosed || place.status !== "closed")) yield place;
         }
       }
       const { found, limit } = alongRoute(route, alongOptions, locate);
@@ -736,7 +739,8 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
       if (limit === 0) return [];
       const o = current;
       o.search ??= new SearchIndex(searchables(o.release.places));
-      return o.search.search(text, searchOptions).slice(0, limit).map(({ id, ...rest }) => ({ place: o.byId.get(id)!, ...rest }));
+      const found = o.search.search(text, searchOptions).map(({ id, ...rest }) => ({ place: o.byId.get(id)!, ...rest }));
+      return (searchOptions.includeClosed ? found : found.filter(({ place }) => place.status !== "closed")).slice(0, limit);
     },
     displayName(place) {
       return displayNameOf(place);
