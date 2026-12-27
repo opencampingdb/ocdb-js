@@ -1,6 +1,6 @@
 {
   "name": "@opencampingdb/ocdb-js",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Open Camping DB for JavaScript and React Native: read places, and send reports, reviews, checks and photos.",
   "license": "Apache-2.0",
   "type": "module",

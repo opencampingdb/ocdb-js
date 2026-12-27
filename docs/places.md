@@ -87,13 +87,15 @@ Every file is checked against the manifest's `bytes` and `sha256` before it is u
 | `lastUpdate` | The result of the last finished check, including the download `openPlaces` waited for and the check it started, or `null` before one finishes. |
 | `get(id)` | The place with this id. A merged id leads to the place it was merged into. `undefined` when the id was removed. |
 | `resolveId(id)` | The id a stored id points at now (itself, or the place it was merged into), or `undefined`. Use it to move a saved favourite or note. |
-| `near(lat, lon, { radiusKm, kinds, groups, limit }?)` | Places within `radiusKm` (default 25) of a point, nearest first, as `{ place, distanceKm }`, at most `limit` (default 50). |
-| `search(text, { near, kinds, groups, limit }?)` | Places by name, best match first, as `{ place, distanceKm? }`, at most `limit` (default 20). See [Searching by name](#searching-by-name). |
-| `along(route, { withinKm, fromKm, kinds, groups, limit }?)` | Places near a route, in the order the route passes them, as `{ place, distanceKm, alongKm }`, at most `limit` (default 100). See [Places along a route](#places-along-a-route). |
+| `near(lat, lon, { radiusKm, kinds, groups, limit, includeClosed }?)` | Places within `radiusKm` (default 25) of a point, nearest first, as `{ place, distanceKm }`, at most `limit` (default 50). |
+| `search(text, { near, kinds, groups, limit, includeClosed }?)` | Places by name, best match first, as `{ place, distanceKm? }`, at most `limit` (default 20). See [Searching by name](#searching-by-name). |
+| `along(route, { withinKm, fromKm, kinds, groups, limit, includeClosed }?)` | Places near a route, in the order the route passes them, as `{ place, distanceKm, alongKm }`, at most `limit` (default 100). See [Places along a route](#places-along-a-route). |
 | `displayName(place)` | `{ text, from }`: the place's name (`from: "name"`), else its Label (`"label"`), else its kind's label (`"kind"`). |
-| `all()` | Every place. |
+| `all()` | Every place, closed ones too. |
 | `size`, `dataVersion`, `info` | The open release: its `data_version`, format, release tag, when it was made and where the copy came from (`download`, `storage` or `bundled`). |
 | `attribution` | The attribution line. |
+
+`near`, `search` and `along` leave out places whose `status` is `closed`. Pass `includeClosed: true` to have them too, for example to let someone report that one has opened again. `get(id)` always answers them, so a saved favourite that has closed still opens: check its `status`. Places that are `reported_closed` or `temporarily_closed` are never left out: show a warning with them. Before 0.3.0 the three calls answered closed places as well.
 
 About half of all places have no name. A place to stay without one may have a Label, a description such as "Campground by Black Bobs Creek". Show a Label as a description, never as the place's name, and never send it back in a report as a name.
 

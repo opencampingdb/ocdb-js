@@ -18,6 +18,8 @@ export interface AlongOptions {
   groups?: readonly Group[] | undefined;
   /** The most places to return, the first along the route. Defaults to 100. */
   limit?: number | undefined;
+  /** Whether to include places whose `status` is `closed`. Defaults to false. */
+  includeClosed?: boolean | undefined;
 }
 
 /** A place near a route. */
