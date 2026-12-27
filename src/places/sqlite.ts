@@ -4,7 +4,7 @@ import {
   SUMMARY_COLUMNS,
   checkFacts,
   checkFilter,
-  countColumns,
+  countSql,
   countsOf,
   filterSql,
   summaryOf,
@@ -442,7 +442,7 @@ const reads = {
     const facts = checkFacts(options.facts);
     const filter = checkFilter(options, "count");
     const { sql, values } = filterSql(filter);
-    const rows = yield { sql: `SELECT ${countColumns(facts)} FROM places WHERE ${sql} GROUP BY kind`, values };
+    const rows = yield { sql: countSql(facts, sql), values };
     const lenient = withUnknown(filter);
     return countsOf(rows, facts, lenient && (yield* howMany(lenient)));
   },

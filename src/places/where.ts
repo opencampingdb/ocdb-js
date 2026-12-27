@@ -211,8 +211,8 @@ function isNearWater(facts: Record<string, unknown>, { kind, withinM }: NonNulla
   return facts.swimming === true || beach() || water() || ramp();
 }
 
-/** The filters as conditions on the database's `places` table, with the values for their `?`. They answer as `matchesWhere` does. */
-export function whereSql(where: CheckedWhere): { conditions: string[]; values: string[] } {
+/** The filters as conditions on the database's `places` table, with the values for their `?`. They answer as `matchesWhere` does. `noIndex` is a `+` to keep SQLite from looking by state. */
+export function whereSql(where: CheckedWhere, noIndex: "+" | "" = ""): { conditions: string[]; values: string[] } {
   const conditions: string[] = [];
   const values: string[] = [];
   // One JSON value however many ids there are: SQLite takes only so many `?`.
@@ -222,7 +222,7 @@ export function whereSql(where: CheckedWhere): { conditions: string[]; values: s
   };
   if (where.ids) list("id", where.ids);
   if (where.notIds) list("id", where.notIds, "NOT ");
-  if (where.states) list("state", where.states);
+  if (where.states) list(`${noIndex}state`, where.states);
   if (where.confirmedOnly) conditions.push("coalesce(standing, 'confirmed') = 'confirmed'");
 
   const stays = staySql(where);

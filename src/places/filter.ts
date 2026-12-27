@@ -107,14 +107,15 @@ export function matches(place: Place, { bounds, kinds, groups, where, includeClo
 
 /** The filter as a condition on the database's `places` table, with the values for its `?`. It answers as `matches` does. */
 export function filterSql({ bounds, kinds, groups, where, includeClosed }: Filter): { sql: string; values: Array<string | number> } {
-  const { conditions, values: whereValues } = whereSql(where);
+  // With `+`, SQLite looks by position. It would otherwise read every place of the kind, which is quicker only for a tall box.
+  const noIndex = bounds && bounds.north - bounds.south < 1 ? "+" : "";
+  const { conditions, values: whereValues } = whereSql(where, noIndex);
   const all: string[] = [];
   const values: Array<string | number> = [];
   if (!includeClosed) all.push("status <> 'closed'");
   for (const [column, wanted] of [["kind", kinds], ['"group"', groups]] as const) {
     if (!wanted) continue;
-    // With `+`, SQLite looks by position. It would otherwise read every place of the kind, which is quicker only for a tall box.
-    all.push(`${bounds && bounds.north - bounds.south < 1 ? "+" : ""}${column} IN (SELECT value FROM json_each(?))`);
+    all.push(`${noIndex}${column} IN (SELECT value FROM json_each(?))`);
     values.push(JSON.stringify([...wanted]));
   }
   if (bounds) {
@@ -152,11 +153,15 @@ export function countPlaces(places: Iterable<Place>, filter: Filter, facts: read
   return counts;
 }
 
-/** The columns `countsOf` reads, for a query grouped by kind. */
-export const countColumns = (facts: readonly string[]) =>
-  ["kind", "count(*) AS n", ...facts.flatMap((fact, i) => [`sum(${ifJson(`${typeSql(fact)} IS 'true'`)}) AS yes${i}`, `sum(${ifJson(`${typeSql(fact)} IS 'false'`)}) AS no${i}`])].join(", ");
+/** A query for `countsOf`, of the places a condition holds for. */
+export function countSql(facts: readonly string[], condition: string): string {
+  if (!facts.length) return `SELECT kind, count(*) AS n FROM places WHERE ${condition} GROUP BY kind`;
+  const answers = facts.flatMap((fact, i) => [`sum(${typeSql(fact)} IS 'true') AS yes${i}`, `sum(${typeSql(fact)} IS 'false') AS no${i}`]);
+  // The offset keeps SQLite from checking each record again for each fact.
+  return `SELECT kind, count(*) AS n, ${answers.join(", ")} FROM (SELECT kind, ${ifJson("record", "NULL")} AS record FROM places WHERE ${condition} LIMIT -1 OFFSET 0) GROUP BY kind`;
+}
 
-/** Adds up the rows of a query for `countColumns`. `lenient` is how many places `withUnknown` lets through, if it was asked. */
+/** Adds up the rows of a query from `countSql`. `lenient` is how many places `withUnknown` lets through, if it was asked. */
 export function countsOf(rows: ReadonlyArray<Record<string, unknown>>, facts: readonly string[], lenient: number | null): PlaceCounts {
   const total = rows.reduce((sum, row) => sum + Number(row.n), 0);
   const add = (column: string) => rows.reduce((sum, row) => sum + Number(row[column]), 0);

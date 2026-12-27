@@ -136,7 +136,7 @@ const ahead = places.along(route, { withinKm: 5, groups: ["overnight"], limit: 2
 const stops = places.near(-33.87, 151.21, {
   radiusKm: 100,
   groups: ["overnight"],
-  where: { cost: "free", dogs: "allowed", vehicle: "caravan", roads: "2wd" },
+  where: { cost: "free", has: ["toilets"], vehicle: "caravan", roads: "2wd" },
 });
 ```
 
