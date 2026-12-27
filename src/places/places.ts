@@ -305,8 +305,9 @@ export interface Places {
    * it.
    *
    * `knownDataVersion` is the newest release the app has heard of, such as
-   * the feedback half's recent list names. When it is the one open, or the
-   * one that waits for `swapIn()`, nothing is fetched.
+   * the feedback half's recent list names. When it is the newest one here,
+   * open or waiting for `swapIn()`, nothing is fetched. A call made while
+   * another runs gets that one's result, whatever its options.
    */
   update(options?: UpdateOptions): Promise<UpdateResult>;
   /** The release that waits for `swapIn()`, or null when none does. Only `holdUpdates` makes one wait. */
@@ -880,7 +881,7 @@ export async function openPlaces(options: OpenOptions = {}): Promise<Places> {
       const filter = filterOf(alongOptions, "along");
       const reading = alongRoute(route, alongOptions);
       const { replaced } = laid();
-      const passing = laid().passing(filter);
+      const passing = new Grid(laid().passing(filter));
       let step = reading.next();
       while (!step.done) {
         const { centre, radiusKm } = step.value;

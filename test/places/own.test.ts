@@ -106,8 +106,8 @@ describe("own data", () => {
   it("refuses what is not right, and keeps what was laid before", async () => {
     for (const [, places] of await openBoth(fixture.places, fixture.merged, { edits: [{ id: "ocdb_1", hidden: true }] })) {
       for (const own of bad) assert.throws(() => places.setOwn(own), /^RangeError: setOwn: (places|edits)\[0\]/, JSON.stringify(own));
-      const wrong: unknown[] = [null, [], { place: [] }, { places: {} }, { places: [null] }, { edits: [{ id: "a", name: "b" }] }, { edits: [{ id: "a", hidden: 1 }] }, { edits: [{ id: "a", changes: [] }] }, { links: { a: 1 } }, { links: [] }];
-      for (const own of wrong) assert.throws(() => places.setOwn(own as OwnData), /^RangeError: setOwn: /, JSON.stringify(own));
+      const wrong: unknown[] = [null, [], { place: [] }, { places: {} }, { places: [null] }, { edits: [{ id: "a", name: "b" }] }, { edits: [{ id: "a", hidden: 1 }] }, { edits: [{ id: "a", changes: [] }] }, { links: { a: 1 } }, { links: [] }, { links: new Map([["a", "ocdb_1"]]) }, { edits: [{ id: "a", changes: { facts: { fee: NaN } } }] }, { edits: [{ id: "a", changes: { facts: { fee: 1n } } }] }];
+      for (const [i, own] of wrong.entries()) assert.throws(() => places.setOwn(own as OwnData), /^RangeError: setOwn: /, `wrong[${i}]`);
       assert.equal(places.get("ocdb_1"), undefined);
     }
     await assert.rejects(openPlaces({ own: bad[0] }), /^RangeError: setOwn: places\[0\]/);
@@ -122,6 +122,14 @@ describe("own data", () => {
       facts.showers = false;
       assert.equal(places.get("local_1")?.facts.showers, true);
       assert.equal(places.get("local_1")?.facts.toilets, undefined);
+    }
+  });
+
+  it("counts a kind named like a member of every object", async () => {
+    for (const [, places] of await openBoth(fixture.places, fixture.merged)) {
+      const own = (id: string, kind: string) => ({ id, kind, group: "overnight" as const, location: { lat: -35, lon: 149 } });
+      places.setOwn({ places: [own("a", "constructor"), own("b", "__proto__")] });
+      assert.deepEqual(Object.entries(places.count({ groups: ["overnight"], where: { ids: ["a", "b"] } }).byKind).sort(), [["__proto__", 1], ["constructor", 1]]);
     }
   });
 
@@ -165,7 +173,7 @@ describe("own data", () => {
     const ownFromRecent = new Function("dataVersionTime", `${stripTypeScriptTypes(code)}; return ownFromRecent`)(dataVersionTime) as (places: Places, recent: RecentList) => OwnData;
     const place = (id: string, standing: RecentList["places"][number]["standing"], extra = {}) => ({ id, location: { lat: -35, lon: 149 }, kind: "free_camp", name: null, standing, added: "2026-12-01T01:00:00Z", contributor: "x", ...extra });
     const recent: RecentList = {
-      places: [place("ocdb_7", "shown", { fee: false, contacts: { phone: "+61 2 0000 0000" }, description: "Shady" }), place("ocdb_8", "hidden"), place("ocdb_9", "shown", { kind: null })],
+      places: [place("ocdb_7", "shown", { fee: false, contacts: { phone: "+61 2 0000 0000" }, description: "Shady" }), place("ocdb_3", "hidden"), place("ocdb_9", "shown", { kind: null })],
       changes: [
         { place: "ocdb_1", fact: "toilets", value: false, accepted: "2026-12-01T03:00:00Z", in_data_at: null },
         { place: "ocdb_1", fact: "fee", value: null, accepted: "2026-12-01T02:00:00Z", in_data_at: null },
@@ -178,7 +186,8 @@ describe("own data", () => {
       assert.equal(places.get("ocdb_7")?.facts.phone, "+61 2 0000 0000");
       assert.deepEqual([places.get("ocdb_1")?.facts, places.get("ocdb_1")?.fact_dates], [{ toilets: false }, { toilets: "2026-12-01T03:00:00Z" }]);
       assert.equal(places.get("ocdb_4")?.facts.fee, true);
-      assert.equal(places.size, 5);
+      assert.equal(places.get("ocdb_3"), undefined);
+      assert.equal(places.size, 4);
     }
   });
 });

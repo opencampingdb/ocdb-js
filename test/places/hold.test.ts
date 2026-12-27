@@ -183,6 +183,30 @@ describe("holdUpdates", () => {
     full = false;
   });
 
+  it("keeps one database when the one that waited is stored while it is swapped in", async () => {
+    const server = fakeServer();
+    const folder = temporaryFolder();
+    let full = false;
+    const host = nodeSqliteHost(folder, server.fetch, { failPointer: () => full });
+    publish(server, makeSqliteRelease());
+    const places = await openPlaces({ fetch: server.fetch, manifestUrl: MANIFEST_URL, holdUpdates: true, update: false, sqlite: host });
+    publish(server, makeSqliteRelease({ n: 2, places: placesOf(2) }));
+    full = true;
+    assert.equal((await places.update()).stored, false);
+    full = false;
+    const read = host.read;
+    host.read = async (key) => {
+      const bytes = await read(key);
+      await new Promise((done) => setTimeout(done, 20));
+      return bytes;
+    };
+    const checking = places.update({ knownDataVersion: dataVersion(2) });
+    places.swapIn();
+    await checking;
+    await new Promise((done) => setTimeout(done, 60));
+    assert.equal(readdirSync(folder).filter((name) => name.endsWith(".db")).length, 1);
+  });
+
   it("lets a swap happen while the pointer is being written", async () => {
     const server = fakeServer();
     const folder = temporaryFolder();

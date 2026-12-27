@@ -1,6 +1,6 @@
 import { matches, type Filter } from "./filter.js";
 import { KINDS, type Kind, type Place } from "./generated.js";
-import { distanceKm } from "./grid.js";
+import { distanceKm, type Grid } from "./grid.js";
 import { isPoint, type Point } from "./route.js";
 import { SearchIndex, searchable } from "./search.js";
 
@@ -54,7 +54,7 @@ export interface OwnData {
 
 type Fields = Record<string, unknown>;
 
-/** Own data once checked: a copy, which the app cannot change. */
+/** Own data once checked: a copy, so a later change to what the app gave changes nothing here. */
 export interface CheckedOwn {
   /** By id, as the changes that make each from a blank record. */
   places: ReadonlyMap<string, Fields>;
@@ -70,6 +70,14 @@ const isRecord = (value: unknown): value is Fields => typeof value === "object" 
 const PARTS = ["facts", "fact_sources", "fact_dates"] as const;
 /** The fields outside `facts` that `fact_sources` can name. */
 const SOURCED = ["name", "location", "status", "description"] as const;
+/** The fields every record has, null where there is nothing. */
+const NULLABLE = ["name", "osm", "rating"] as const;
+
+/** JSON would write these numbers as null, which takes a fact off. */
+const finite = (_: string, value: unknown) => {
+  if (typeof value === "number" && !Number.isFinite(value)) throw new RangeError(`${value} is not a number JSON can hold`);
+  return value;
+};
 
 /** Checks own data and copies it. Throws a RangeError that names what is wrong, as a place left out silently would be hard to find. */
 export function checkOwn(own: OwnData): CheckedOwn {
@@ -78,7 +86,14 @@ export function checkOwn(own: OwnData): CheckedOwn {
   };
   const listOf = (name: "places" | "edits"): unknown[] => {
     const items: unknown = own[name] ?? [];
-    return Array.isArray(items) ? (JSON.parse(JSON.stringify(items)) as unknown[]) : bad(`${name} must be an array`);
+    if (!Array.isArray(items)) return bad(`${name} must be an array`);
+    return items.map((item: unknown, i) => {
+      try {
+        return JSON.parse(JSON.stringify(item, finite)) as unknown;
+      } catch (error) {
+        return bad(`${name}[${i}] must be of JSON values (${error instanceof Error ? error.message : String(error)})`);
+      }
+    });
   };
   if (!isRecord(own)) return bad("the own data must be an object");
   for (const name of Object.keys(own)) if (!["places", "edits", "links"].includes(name)) bad(`${name} is not a part of own data`);
@@ -100,7 +115,8 @@ export function checkOwn(own: OwnData): CheckedOwn {
     return { id, hidden, changes: changes && checkChanges(changes, `edits[${i}].changes`, bad) };
   });
   const links: unknown = own.links ?? {};
-  if (!isRecord(links) || Object.values(links).some((to) => typeof to !== "string")) return bad("links must hold an id for each id");
+  // Not a Map, which would be taken as no links at all.
+  if (!isRecord(links) || Object.prototype.toString.call(links) !== "[object Object]" || Object.values(links).some((to) => typeof to !== "string")) return bad("links must hold an id for each id");
   return { places, edits, links: new Map(Object.entries(links as Record<string, string>)), at: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
 }
 
@@ -144,8 +160,7 @@ function changed(record: Fields, changes: Fields): Fields {
   };
   for (const [name, value] of Object.entries(changes)) {
     if ((PARTS as readonly string[]).includes(name)) continue;
-    // The name is the one field every record has though it holds nothing.
-    if (value === null && name !== "name") delete out[name];
+    if (value === null && !(NULLABLE as readonly string[]).includes(name)) delete out[name];
     else set(out, name, value);
     if ((SOURCED as readonly string[]).includes(name)) from(name, value);
   }
@@ -157,8 +172,7 @@ function changed(record: Fields, changes: Fields): Fields {
     for (const [name, value] of Object.entries((given ?? {}) as Fields)) lay(part, name, value);
   }
   Object.assign(out, { facts, fact_sources: sources });
-  for (const [name, part] of [["fact_dates", dates], ["fact_rules", rules]] as const) if (name in out || Object.keys(part).length > 0) out[name] = part;
-  if (isRecord(changes.fact_rules)) out.fact_rules = changes.fact_rules;
+  for (const [name, part] of [["fact_dates", dates], ["fact_rules", "fact_rules" in changes ? null : rules]] as const) if (part && (name in out || Object.keys(part).length > 0)) out[name] = part;
   return out;
 }
 
@@ -195,20 +209,25 @@ export class Laid {
     readonly own: CheckedOwn,
     touched: Touched,
   ) {
-    /** The id of the place an id leads to, hidden or not. A place of the release comes first, then what a link leads to, then an own place. */
+    /** The id of the place an id leads to, hidden or not. A place of the release comes first, then what a link leads to, then an own place: the last on the way, or the first by id of a ring. */
     const lead = (id: string, throughMerges = true): string | undefined => {
       const path = new Set<string>();
-      for (let at: string | undefined = id; at !== undefined && !path.has(at); at = own.links.get(at)) {
+      let at: string | undefined = id;
+      for (; at !== undefined && !path.has(at); at = own.links.get(at)) {
         if (touched.places.has(at)) return at;
         const into = touched.merged.get(at);
         if (into !== undefined) return throughMerges ? into : undefined;
         path.add(at);
       }
-      return [...path].reverse().find((at) => own.places.has(at));
+      const way = [...path];
+      const ring = at === undefined ? [] : way.slice(way.indexOf(at)).filter((one) => own.places.has(one));
+      return ring.length > 0 ? ring.reduce((a, b) => (a < b ? a : b)) : way.reverse().find((one) => own.places.has(one));
     };
 
     const places = new Map<string, Fields>();
     const replaced = new Set<string>();
+    /** The places whose state own data says, or takes off. */
+    const stated = new Set<string>();
     for (const [id, changes] of own.places) {
       const blank = { id, name: null, osm: null, status: "open", rating: null, updated: own.at };
       if (lead(id) === id && !touched.places.has(id)) places.set(id, changed(blank, changes));
@@ -219,7 +238,9 @@ export class Laid {
       if (hides !== undefined) this.hidden[hidden ? "add" : "delete"](hides);
       const to = changes && lead(id);
       const record = to === undefined ? undefined : (places.get(to) ?? touched.places.get(to)?.place);
-      if (changes && to !== undefined && record) places.set(to, changed(record as Fields, changes));
+      if (!changes || to === undefined || !record) continue;
+      places.set(to, changed(record as Fields, changes));
+      if ("state" in changes) stated.add(to);
     }
     for (const id of this.hidden) places.delete(id);
     for (const id of [...this.hidden, ...places.keys()]) if (touched.places.has(id)) replaced.add(id);
@@ -231,7 +252,7 @@ export class Laid {
     this.places = new Map([...places].sort(([a], [b]) => (a < b ? -1 : 1))) as ReadonlyMap<string, unknown> as ReadonlyMap<string, Place>;
     for (const [id, place] of this.places) {
       const state = touched.places.get(id)?.state;
-      this.seen.push("state" in place || state === undefined || state === null ? place : { ...place, state });
+      this.seen.push(stated.has(id) || "state" in place || state === undefined || state === null ? place : { ...place, state });
     }
   }
 
@@ -266,5 +287,5 @@ export class Laid {
 }
 
 /** Those of the places within a circle. */
-export const within = (places: readonly Place[], { lat, lon }: Point, radiusKm: number): Place[] =>
-  places.filter(({ location }) => distanceKm(lat, lon, location.lat, location.lon) <= radiusKm);
+export const within = (places: Grid, { lat, lon }: Point, radiusKm: number): Place[] =>
+  [...places.candidates(lat, lon, radiusKm)].filter(({ location }) => distanceKm(lat, lon, location.lat, location.lon) <= radiusKm);

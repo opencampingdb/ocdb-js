@@ -18,7 +18,7 @@ import {
   type PlaceCounts,
   type PlaceSummary,
 } from "./filter.js";
-import { EARTH_RADIUS_KM, distanceKm } from "./grid.js";
+import { EARTH_RADIUS_KM, Grid, distanceKm } from "./grid.js";
 import { Laid, checkOwn, touchedIds, within, type CheckedOwn } from "./own.js";
 import {
   OpenError,
@@ -483,7 +483,7 @@ const reads = {
     const reading = alongRoute(route, options);
     let step = reading.next();
     const laid = yield* own();
-    const passing = laid.passing(filter);
+    const passing = new Grid(laid.passing(filter));
     while (!step.done) {
       const { centre, radiusKm } = step.value;
       const located = (yield* locate(centre, radiusKm, filter)).filter(({ id }) => !laid.replaced.has(id));
@@ -1203,7 +1203,9 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
       void (async () => {
         await letGo(previous);
         // Kept while the pointer names it, as it does when the newer one could not be stored.
-        if (unstored && !(await isUnnamed(previous.file))) replaced = previous.file;
+        const isNamed = unstored && !(await isUnnamed(previous.file));
+        // Asked again, as a check may have stored the newer one meanwhile.
+        if (isNamed && unstored) replaced = previous.file;
         else await removeQuietly(previous.file);
       })();
       return true;

@@ -85,7 +85,7 @@ Every file is checked against the manifest's `bytes` and `sha256` before it is u
 
 | | |
 | --- | --- |
-| `update({ signal, knownDataVersion }?)` | Fetches the manifest and, only when it names a newer release than the open one, downloads, checks, stores and opens it. With the SQLite backend, when a read has found the open database damaged, it downloads that release again too. Never throws. Answers `{ status, dataVersion, waitingVersion?, reason?, stored?, message? }`, where `status` is `up_to_date`, `updated`, `ready` (only with `holdUpdates`), `older_release`, `format_unsupported` or `failed`, and `reason` is `network`, `manifest`, `checksum`, `gunzip`, `parse` or `storage` (with the SQLite backend, a file the update wrote could not be read back or copied). `network` covers a request that failed and a server that answered other than 2xx, such as 404: for a request made with `fetch`, `message` names the HTTP status (`<url>: HTTP 404`). In every case but `updated` the open release stays as it was. `older_release` means the manifest names a release made before the open one (a stale or re-pointed manifest, or an app whose bundled copy is newer than the latest release): nothing is downloaded, so the app never moves back. A release's time is the commit time its `data_version` starts with (`<yyyymmdd>T<hhmmss>Z-<short sha>`), else its `generated` time. A time that cannot be read, or that is more than a day ahead of the device's clock, is never taken as older or newer: it never refuses an update, and never passes over a stored copy for a bundled one. `stored: false` means the new release is open but could not be stored, for example on a full disk: the next check that finds it still the latest tries to store it again, without another download. Calls made while one runs share it, including its `signal`; the check `openPlaces` starts has none, so a call made while it runs cannot stop it. `knownDataVersion` is the newest release the app has heard of, such as `release.data_version` on the feedback half's recent list: when the package already has that one, open or waiting, it makes no request. |
+| `update({ signal, knownDataVersion }?)` | Fetches the manifest and, only when it names a newer release than the open one, downloads, checks, stores and opens it. With the SQLite backend, when a read has found the open database damaged, it downloads that release again too. Never throws. Answers `{ status, dataVersion, waitingVersion?, reason?, stored?, message? }`, where `status` is `up_to_date`, `updated`, `ready` (only with `holdUpdates`), `older_release`, `format_unsupported` or `failed`, and `reason` is `network`, `manifest`, `checksum`, `gunzip`, `parse` or `storage` (with the SQLite backend, a file the update wrote could not be read back or copied). `network` covers a request that failed and a server that answered other than 2xx, such as 404: for a request made with `fetch`, `message` names the HTTP status (`<url>: HTTP 404`). In every case but `updated` the open release stays as it was. `older_release` means the manifest names a release made before the open one (a stale or re-pointed manifest, or an app whose bundled copy is newer than the latest release): nothing is downloaded, so the app never moves back. A release's time is the commit time its `data_version` starts with (`<yyyymmdd>T<hhmmss>Z-<short sha>`), else its `generated` time. A time that cannot be read, or that is more than a day ahead of the device's clock, is never taken as older or newer: it never refuses an update, and never passes over a stored copy for a bundled one. `stored: false` means the new release is open but could not be stored, for example on a full disk: the next check that finds it still the latest tries to store it again, without another download. Calls made while one runs share it, including its `signal`; the check `openPlaces` starts has none, so a call made while it runs cannot stop it. `knownDataVersion` is the newest release the app has heard of, such as `release.data_version` on the feedback half's recent list: when that is the newest one the package has, open or waiting, it makes no request. |
 | `swapIn()`, `waitingVersion` | Swaps in the release that waits, and which one that is, or `null`. See [When a new release swaps in](#when-a-new-release-swaps-in). |
 | `setOwn({ places, edits, links })` | Lays the app's own places and edits over the release, in place of those laid before. See [Your own places and edits](#your-own-places-and-edits). |
 | `released(id)` | The place as the release has it, without the app's own data, or `undefined`. |
@@ -109,7 +109,7 @@ Every file is checked against the manifest's `bytes` and `sha256` before it is u
 
 About half of all places have no name. A place to stay without one may have a Label, a description such as "Campground by Black Bobs Creek". Show a Label as a description, never as the place's name, and never send it back in a report as a name.
 
-`displayName`, `kindLabel` and `KINDS` are also exported on their own. The `Place` and `Facts` types are generated from the release schema. Every fact is optional: a missing fact means not known, never no.
+`displayName`, `kindLabel` and `KINDS` are also exported on their own. The `Place` and `Facts` types are generated from the release schema. Every fact is optional: a missing fact means not known, never no. Treat the places a read gives as read only, as later reads may give the same objects: to change one, use an edit.
 
 ### Searching by name
 
@@ -197,7 +197,7 @@ places.setOwn({
 });
 ```
 
-The app keeps this data, and the package holds it in memory and writes none of it to the release. Pass it as `own` when you open, and call `setOwn` with all of it again whenever it changes: each call replaces what was laid before, and `setOwn({})` takes it all off. When something in it is not right, such as a `lat` of 95, it throws a `RangeError` that names it and changes nothing. A new release is read with the same data over it.
+The app keeps this data, and the package holds it in memory and writes none of it to the release. The first read after each `setOwn` lays it, which takes a moment when there are thousands of edits. Pass it as `own` when you open, and call `setOwn` with all of it again whenever it changes: each call replaces what was laid before, and `setOwn({})` takes it all off. When something in it is not right, such as a `lat` of 95, it throws a `RangeError` that names it and changes nothing. A new release is read with the same data over it.
 
 **`places`** are places the release does not have.
 
@@ -207,7 +207,7 @@ The app keeps this data, and the package holds it in memory and writes none of i
 
 **`edits`** change places, the release's or your own, in the order given: of two changes to one field, the later counts.
 
-- `changes` holds fields by their names in the release. `facts`, `fact_sources` and `fact_dates` change only the entries named, and any other field is replaced whole. `null` takes a fact or field off.
+- `changes` holds fields by their names in the release. `facts`, `fact_sources` and `fact_dates` change only the entries named, and any other field is replaced whole. `null` takes a fact or field off (`name`, `osm` and `rating` become `null`).
 - A changed fact, `name`, `location`, `status` or `description` gets the source `feedback` and loses its old date, as the old ones were of the old value. Give `fact_sources` and `fact_dates` in the same edit to say otherwise.
 - `hidden: true` leaves the place out of every read, `get` included. A later edit with `hidden: false` brings it back.
 - An edit to an id that was merged changes the place it became. Hiding a merged id hides nothing, as that says nothing about the place it became.
@@ -232,15 +232,18 @@ function ownFromRecent(places: Places, recent: RecentList): OwnData {
         ...(description ? { description } : {}),
         facts: { ...contacts, ...(fee === undefined ? {} : { fee }) },
       })),
-    edits: (recent.changes ?? [])
-      .filter(({ in_data_at }) => in_data_at === null || Date.parse(in_data_at) >= release)
-      .sort((a, b) => Date.parse(a.accepted) - Date.parse(b.accepted))
-      .map(({ place, fact, value, accepted }) => ({ id: place, changes: { facts: { [fact]: value }, fact_dates: { [fact]: value === null ? null : accepted } } })),
+    edits: [
+      ...recent.places.filter(({ standing }) => standing === "hidden" || standing === "withdrawn").map(({ id }) => ({ id, hidden: true })),
+      ...(recent.changes ?? [])
+        .filter(({ in_data_at }) => in_data_at === null || Date.parse(in_data_at) >= release)
+        .sort((a, b) => Date.parse(a.accepted) - Date.parse(b.accepted))
+        .map(({ place, fact, value, accepted }) => ({ id: place, changes: { facts: { [fact]: value }, fact_dates: { [fact]: value === null ? null : accepted } } })),
+    ],
   };
 }
 ```
 
-Work it out again after a new release swaps in, as that one has some of the changes. A `kind` newer than the package needs a `group`: leave such a place out, or give one.
+Fetch the list and work this out again after a new release swaps in, as that one has some of the changes. A place taken down stays on the list for 7 days, for apps whose release still has it: the example hides it. A `kind` newer than the package needs a `group`: leave such a place out, or give one.
 
 ### When a new release swaps in
 

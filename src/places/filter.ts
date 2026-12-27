@@ -136,6 +136,8 @@ export function withUnknown(filter: Filter): Filter | null {
 
 /** Counts places held in memory. */
 export function countPlaces(places: Iterable<Place>, filter: Filter, facts: readonly string[]): PlaceCounts {
+  // A Map, as a kind may be named like a member of every object.
+  const byKind = new Map<string, number>();
   const counts: PlaceCounts = { total: 0, unknown: 0, byKind: {}, byFact: Object.fromEntries(facts.map((fact) => [fact, { yes: 0, no: 0, unknown: 0 }])) };
   const lenient = withUnknown(filter);
   for (const place of places) {
@@ -144,23 +146,23 @@ export function countPlaces(places: Iterable<Place>, filter: Filter, facts: read
       continue;
     }
     counts.total++;
-    counts.byKind[place.kind] = (counts.byKind[place.kind] ?? 0) + 1;
+    byKind.set(place.kind, (byKind.get(place.kind) ?? 0) + 1);
     for (const fact of facts) {
       const value = (place.facts as Record<string, unknown> | undefined)?.[fact];
       counts.byFact[fact]![value === true ? "yes" : value === false ? "no" : "unknown"]++;
     }
   }
-  return counts;
+  return { ...counts, byKind: Object.fromEntries(byKind) };
 }
 
 /** Two counts of different places as one. */
 export function addCounts(a: PlaceCounts, b: PlaceCounts): PlaceCounts {
-  const byKind = { ...a.byKind };
-  for (const [kind, n] of Object.entries(b.byKind)) byKind[kind] = (byKind[kind] ?? 0) + n;
+  const byKind = new Map(Object.entries(a.byKind));
+  for (const [kind, n] of Object.entries(b.byKind)) byKind.set(kind, (byKind.get(kind) ?? 0) + n);
   const byFact = Object.fromEntries(
     Object.entries(a.byFact).map(([fact, { yes, no, unknown }]) => [fact, { yes: yes + b.byFact[fact]!.yes, no: no + b.byFact[fact]!.no, unknown: unknown + b.byFact[fact]!.unknown }]),
   );
-  return { total: a.total + b.total, unknown: a.unknown + b.unknown, byKind, byFact };
+  return { total: a.total + b.total, unknown: a.unknown + b.unknown, byKind: Object.fromEntries(byKind), byFact };
 }
 
 /** A query for `countsOf`, of the places a condition holds for. */
