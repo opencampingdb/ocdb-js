@@ -87,7 +87,8 @@ export function checkOwn(own: OwnData): CheckedOwn {
   const listOf = (name: "places" | "edits"): unknown[] => {
     const items: unknown = own[name] ?? [];
     if (!Array.isArray(items)) return bad(`${name} must be an array`);
-    return items.map((item: unknown, i) => {
+    // Not `map`, which passes over the holes of an array.
+    return Array.from(items, (item: unknown, i) => {
       try {
         return JSON.parse(JSON.stringify(item, finite)) as unknown;
       } catch (error) {

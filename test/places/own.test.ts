@@ -106,7 +106,7 @@ describe("own data", () => {
   it("refuses what is not right, and keeps what was laid before", async () => {
     for (const [, places] of await openBoth(fixture.places, fixture.merged, { edits: [{ id: "ocdb_1", hidden: true }] })) {
       for (const own of bad) assert.throws(() => places.setOwn(own), /^RangeError: setOwn: (places|edits)\[0\]/, JSON.stringify(own));
-      const wrong: unknown[] = [null, [], { place: [] }, { places: {} }, { places: [null] }, { edits: [{ id: "a", name: "b" }] }, { edits: [{ id: "a", hidden: 1 }] }, { edits: [{ id: "a", changes: [] }] }, { links: { a: 1 } }, { links: [] }, { links: new Map([["a", "ocdb_1"]]) }, { edits: [{ id: "a", changes: { facts: { fee: NaN } } }] }, { edits: [{ id: "a", changes: { facts: { fee: 1n } } }] }];
+      const wrong: unknown[] = [null, [], { place: [] }, { places: {} }, { places: [null] }, { places: new Array(1) }, { edits: new Array(1) }, { edits: [{ id: "a", name: "b" }] }, { edits: [{ id: "a", hidden: 1 }] }, { edits: [{ id: "a", changes: [] }] }, { links: { a: 1 } }, { links: [] }, { links: new Map([["a", "ocdb_1"]]) }, { edits: [{ id: "a", changes: { facts: { fee: NaN } } }] }, { edits: [{ id: "a", changes: { facts: { fee: 1n } } }] }];
       for (const [i, own] of wrong.entries()) assert.throws(() => places.setOwn(own as OwnData), /^RangeError: setOwn: /, `wrong[${i}]`);
       assert.equal(places.get("ocdb_1"), undefined);
     }

@@ -669,10 +669,10 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
   const writePointer = (file: string, release: ReleaseRow) =>
     host.write(POINTER_KEY, encodeText(JSON.stringify({ file, data_version: release.data_version, generated: release.generated })));
 
-  // Whether the pointer to the open copy could not be written, and the file it then still
-  // names: the next check that finds the open copy the latest writes it again.
+  // Whether the pointer to the newest copy could not be written, and the files it may then still
+  // name: the next check that finds that copy the latest writes it again.
   let unstored = false;
-  let replaced: string | null = null;
+  let replaced = new Set<string>();
   // Whether the pointer could not be read when opening, so a stored copy may be there unseen.
   let unread = false;
 
@@ -686,8 +686,14 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
     }
     unstored = false;
     unread = false;
-    if (replaced !== null) await removeQuietly(replaced);
-    replaced = null;
+    await removeReplaced();
+  }
+
+  /** Removes the files that newer copies took over from, once the pointer names the newest. */
+  async function removeReplaced() {
+    const files = replaced;
+    replaced = new Set();
+    for (const file of files) await removeQuietly(file);
   }
 
   /** Whether the pointer certainly does not name `file`. */
@@ -801,7 +807,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
         } catch {
           // Opened all the same; a later check names it, or the next launch copies it again.
           unstored = true;
-          replaced = open?.file ?? null;
+          if (open) replaced.add(open.file);
         }
         if (open) await open.conn.close().catch(() => {});
         open = copy;
@@ -1059,12 +1065,9 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
         // Kept when the pointer still names it, for the next launch: not when that one was not stored
         // either, unless the pointer names it all the same (its write took effect and then failed) or cannot be read.
         if (storageError === undefined || (wasUnstored && (await isUnnamed(previous.file)))) await removeQuietly(previous.file);
-        else replaced = previous.file;
+        else replaced.add(previous.file);
       }
-      if (storageError === undefined && replaced !== null) {
-        await removeQuietly(replaced);
-        replaced = null;
-      }
+      if (storageError === undefined) await removeReplaced();
       await applyFailed.write(null);
       await databaseFailed.write(null);
       // Unless a read has found the new one damaged already.
@@ -1205,7 +1208,7 @@ export async function openSqlitePlaces(options: OpenOptions, host: SqliteHost, n
         // Kept while the pointer names it, as it does when the newer one could not be stored.
         const isNamed = unstored && !(await isUnnamed(previous.file));
         // Asked again, as a check may have stored the newer one meanwhile.
-        if (isNamed && unstored) replaced = previous.file;
+        if (isNamed && unstored) replaced.add(previous.file);
         else await removeQuietly(previous.file);
       })();
       return true;

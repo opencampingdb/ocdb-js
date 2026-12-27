@@ -305,6 +305,27 @@ describe("the SQLite backend", () => {
     assert.equal(readdirSync(folder).filter((name) => name.endsWith(".db")).length, 1);
   });
 
+  it("removes every file it kept while the pointer could not be written or read, once it can", async () => {
+    const { server, folder } = await openFirst(3);
+    let locked = false;
+    const host = nodeSqliteHost(folder, server.fetch, { failPointer: () => locked });
+    const read = host.read;
+    host.read = async (key) => {
+      if (locked && key === "database.json") throw new Error("not permitted");
+      return read(key);
+    };
+    const places = await openPlaces({ fetch: server.fetch, manifestUrl: MANIFEST_URL, sqlite: host, update: false });
+    locked = true;
+    for (const n of [2, 3, 4]) {
+      publish(server, makeSqliteRelease({ n }));
+      assert.equal((await places.update()).stored, false);
+    }
+    locked = false;
+    publish(server, makeSqliteRelease({ n: 5 }));
+    assert.equal((await places.update()).stored, true);
+    assert.equal(readdirSync(folder).filter((name) => name.endsWith(".db")).length, 1);
+  });
+
   it("stores a bundled copy that could not be named on a later check", async () => {
     const { server, folder } = await openFirst(3);
     const bundled = publish(server, makeSqliteRelease({ n: 2, places: release2Places() }));
